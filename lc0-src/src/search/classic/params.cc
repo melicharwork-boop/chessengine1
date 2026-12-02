@@ -708,6 +708,25 @@ const OptionId SearchParams::kOpponentTacticsId{
     "of a move's probability goes to the best-scoring move, more the more "
     "the move loses. Quiet moves, which win or lose little, are left almost "
     "as the opponent model has them. 0 turns this off."};
+const OptionId SearchParams::kSoundnessMaxLossId{
+    "soundness-max-loss", "SoundnessMaxLoss",
+    "Soundness floor: before each search, Stockfish (OpponentStockfishPath) "
+    "scores every move, and moves that lose more than this many centipawns "
+    "against Stockfish's best move are never played, however well they do "
+    "against the modeled opponent. Stockfish's best move is always allowed. "
+    "10000 turns this limit off."};
+const OptionId SearchParams::kSoundnessMinEvalId{
+    "soundness-min-eval", "SoundnessMinEval",
+    "Soundness floor: moves Stockfish scores below this many centipawns, for "
+    "the side to move, are never played, unless no move scores higher. "
+    "-10000 turns this limit off."};
+const OptionId SearchParams::kSoundnessDepthId{
+    "soundness-depth", "SoundnessDepth",
+    "Soundness floor: Stockfish's search depth for scoring the moves."};
+const OptionId SearchParams::kSoundnessTimeMsId{
+    "soundness-time-ms", "SoundnessTimeMs",
+    "Soundness floor: the most time, in milliseconds, Stockfish may take to "
+    "score the moves. It counts against the search's own time."};
 
 void BaseSearchParams::Populate(OptionsParser* options) {
   // Here the uci optimized defaults" are set.
@@ -833,6 +852,11 @@ void SearchParams::Populate(OptionsParser* options) {
   options->Add<FloatOption>(kOpponentDiscountId, 0.9f, 1.0f) = 0.995f;
   options->Add<FloatOption>(kOpponentEngineMixId, 0.0f, 1.0f) = 0.0f;
   options->Add<FloatOption>(kOpponentTacticsId, 0.0f, 1.0f) = 0.25f;
+  options->Add<IntOption>(kSoundnessMaxLossId, 0, kSoundnessNoLimit) = 100;
+  options->Add<IntOption>(kSoundnessMinEvalId, -kSoundnessNoLimit,
+                          kSoundnessNoLimit) = -kSoundnessNoLimit;
+  options->Add<IntOption>(kSoundnessDepthId, 1, 60) = 14;
+  options->Add<IntOption>(kSoundnessTimeMsId, 50, 600000) = 2000;
 }
 
 BaseSearchParams::BaseSearchParams(const OptionsDict& options)

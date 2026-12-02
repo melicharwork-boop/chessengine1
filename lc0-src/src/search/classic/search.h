@@ -229,7 +229,8 @@ class Search {
   bool root_is_in_dtz_ = false;
   // tb_hits_ must be initialized before root_move_filter_.
   std::atomic<int> tb_hits_{0};
-  const MoveList root_move_filter_;
+  // Not const: the soundness floor (see ApplySoundnessFloor) narrows it.
+  MoveList root_move_filter_;
 
   mutable SharedMutex nodes_mutex_;
   EdgeAndNode current_best_edge_ GUARDED_BY(nodes_mutex_);
@@ -265,6 +266,13 @@ class Search {
   RootHalving root_halving_ GUARDED_BY(nodes_mutex_);
   // Whether the root uses sequential halving. Valid after UpdateRootHalving().
   bool UsesRootHalving() const REQUIRES(nodes_mutex_);
+  // Human-centered engine: the soundness floor. Before the search, Stockfish
+  // scores every root move; moves that lose more than SoundnessMaxLoss
+  // centipawns against Stockfish's best, or score below SoundnessMinEval,
+  // are left out of the search through root_move_filter_. Stockfish's best
+  // move is always kept. Runs only with an opponent model, a Stockfish path,
+  // and no searchmoves or tablebase filter.
+  void ApplySoundnessFloor();
   // The best root move by sequential halving, if it has ranked the moves yet.
   std::optional<Move> RootHalvingBest() const REQUIRES(nodes_mutex_);
   // What sequential halving ranks root moves by: the value, plus the bonus

@@ -41,6 +41,7 @@
 #include "neural/encoder.h"
 #include "search/classic/opponent_model.h"
 #include "search/classic/opponent_tactics.h"
+#include "search/classic/uci_engine.h"
 #include "search/classic/node.h"
 #include "utils/fastmath.h"
 #include "utils/random.h"
@@ -206,6 +207,9 @@ Search::Search(const NodeTree& tree, Backend* backend,
     ApplyDirichletNoise(root_node_, params_.GetNoiseEpsilon(),
                         params_.GetNoiseAlpha());
     root_unsorted_ = true;
+  }
+  if (opponent_backend_ && searchmoves_.empty() && root_move_filter_.empty()) {
+    ApplySoundnessFloor();
   }
   contempt_mode_ = params_.GetContemptMode();
   // Make sure the contempt mode is never "play" beyond this point.
@@ -1362,6 +1366,72 @@ void Search::StartThreads(size_t how_many) {
                  std::chrono::steady_clock::now() - start_time_)
                  .count()
           << "ms already passed.";
+}
+
+void Search::ApplySoundnessFloor() {
+  const int max_loss = params_.GetSoundnessMaxLoss();
+  const int min_eval = params_.GetSoundnessMinEval();
+  // Both at their limits: no floor.
+  if (max_loss >= kSoundnessNoLimit && min_eval <= -kSoundnessNoLimit) return;
+  const std::string path = params_.GetOpponentStockfishPath();
+  auto say = [this](const std::string& text) {
+    std::vector<ThinkingInfo> info(1);
+    info.back().comment = text;
+    uci_responder_->OutputThinkingInfo(&info);
+  };
+  if (path.empty()) {
+    say("Soundness floor off: set OpponentStockfishPath to use it.");
+    return;
+  }
+  const Position& position = played_history_.Last();
+  const bool black_to_move = played_history_.IsBlackToMove();
+  const MoveList legal = position.GetBoard().GenerateLegalMoves();
+  if (legal.size() <= 1) return;
+  std::vector<std::string> names;
+  names.reserve(legal.size());
+  for (Move move : legal) {
+    if (black_to_move) move.Flip();
+    names.push_back(move.ToString(false));
+  }
+  std::unique_ptr<UciEngine> stockfish = UciEngine::Acquire(path);
+  if (!stockfish) {
+    say("Soundness floor off: could not start Stockfish at " + path);
+    return;
+  }
+  const std::optional<std::vector<int>> scores =
+      stockfish->Score(PositionToFen(position), names,
+                       params_.GetSoundnessDepth(), params_.GetSoundnessTimeMs());
+  if (!scores) {
+    say("Soundness floor off: Stockfish stopped working.");
+    return;
+  }
+  UciEngine::Release(path, std::move(stockfish));
+  const int best = *std::max_element(scores->begin(), scores->end());
+  MoveList kept;
+  std::ostringstream dropped;
+  int dropped_count = 0;
+  for (size_t i = 0; i < legal.size(); ++i) {
+    const int score = (*scores)[i];
+    const bool sound =
+        score == best ||
+        (best - score <= max_loss && score >= min_eval);
+    if (sound) {
+      kept.push_back(legal[i]);
+    } else if (dropped_count++ < 8) {
+      dropped << " " << names[i] << "(" << score << ")";
+    }
+  }
+  std::ostringstream oss;
+  oss << "Soundness floor: Stockfish best " << best << " cp; kept "
+      << kept.size() << " of " << legal.size() << " moves";
+  if (dropped_count > 0) {
+    oss << "; dropped" << dropped.str() << (dropped_count > 8 ? " ..." : "");
+  }
+  LOGFILE << oss.str();
+  say(oss.str());
+  // Every move sound: no restriction needed.
+  if (kept.size() == legal.size()) return;
+  root_move_filter_ = std::move(kept);
 }
 
 void Search::QueueDeepTactics(const Node* node) REQUIRES(nodes_mutex_) {

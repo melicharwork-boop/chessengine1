@@ -34,6 +34,10 @@
 namespace lczero {
 namespace classic {
 
+// Human-centered engine: the soundness floor's "no limit" value, in
+// centipawns (see SoundnessMaxLoss and SoundnessMinEval).
+constexpr int kSoundnessNoLimit = 10000;
+
 enum class ContemptMode { PLAY, WHITE, BLACK, NONE };
 
 class BaseSearchParams {
@@ -342,6 +346,17 @@ class SearchParams : public BaseSearchParams {
   float GetOpponentDiscount() const { return kOpponentDiscount; }
   float GetOpponentEngineMix() const { return kOpponentEngineMix; }
   float GetOpponentTactics() const { return kOpponentTactics; }
+  // Human-centered engine: the soundness floor (see Search::ApplySoundnessFloor).
+  int GetSoundnessMaxLoss() const {
+    return options_.Get<int>(kSoundnessMaxLossId);
+  }
+  int GetSoundnessMinEval() const {
+    return options_.Get<int>(kSoundnessMinEvalId);
+  }
+  int GetSoundnessDepth() const { return options_.Get<int>(kSoundnessDepthId); }
+  int GetSoundnessTimeMs() const {
+    return options_.Get<int>(kSoundnessTimeMsId);
+  }
 
   // Search parameter IDs.
   static const OptionId kMaxPrefetchBatchId;
@@ -373,6 +388,10 @@ class SearchParams : public BaseSearchParams {
   static const OptionId kOpponentDiscountId;
   static const OptionId kOpponentEngineMixId;
   static const OptionId kOpponentTacticsId;
+  static const OptionId kSoundnessMaxLossId;
+  static const OptionId kSoundnessMinEvalId;
+  static const OptionId kSoundnessDepthId;
+  static const OptionId kSoundnessTimeMsId;
 
  private:
   const int kSolidTreeThreshold;
