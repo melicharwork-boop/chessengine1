@@ -746,6 +746,14 @@ const OptionId SearchParams::kStyleId{
     "Sound: stay close to Stockfish's best, preferring the easier of near-equal "
     "moves (PlayerEase 0.5, SoundnessMaxLoss 20). Custom: PlayerEase and "
     "SoundnessMaxLoss as set."};
+const OptionId SearchParams::kOpponentProbabilityBackupId{
+    "opponent-probability-backup", "OpponentProbabilityBackup",
+    "With an opponent model, a position where the opponent is to move is "
+    "valued as the opponent model's probability-weighted average over the "
+    "replies searched so far, instead of their visit-weighted average. The "
+    "two differ when the probabilities change after visits were spent, as "
+    "when the closer look (OpponentDeepTactics) cuts a move's probability: "
+    "its old visits no longer count at the old weight."};
 
 namespace {
 struct StylePreset {
@@ -909,6 +917,7 @@ void SearchParams::Populate(OptionsParser* options) {
   options->Add<IntOption>(kSoundnessDepthId, 1, 60) = 14;
   options->Add<IntOption>(kSoundnessTimeMsId, 50, 600000) = 2000;
   options->Add<FloatOption>(kPlayerEaseId, 0.0f, 1.0f) = 0.0f;
+  options->Add<BoolOption>(kOpponentProbabilityBackupId) = false;
   std::vector<std::string> styles = {"Custom", "Trap", "Practical", "Coach",
                                      "Sound"};
   options->Add<ChoiceOption>(kStyleId, styles) = "Custom";

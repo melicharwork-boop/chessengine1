@@ -53,6 +53,14 @@ These are tiny test networks, so the numbers only show that the mechanism works,
 
 The preset values are first guesses, to be tuned in step 3 (measurement).
 
+## 4. Probability-weighted opponent backup (done, off by default)
+
+**OpponentProbabilityBackup** (default off). A position where the opponent is to move is normally valued by the visit-weighted average of its replies. With this on, it is valued by the opponent model's probability-weighted average instead.
+
+The two differ when a move's probability changes after visits were spent on it. That happens when the closer look (OpponentDeepTactics) cuts a move from 50% to 5% at 500 visits. Its old visits otherwise keep counting at the old weight. The research report lists this as weakness W1.
+
+It stays off until the test harness (step 3) shows it helps.
+
 ## Building
 
 See [README.md](README.md). Upstream Lc0's meson `subprojects/` folder was missing from the fork and has been restored from Lc0 v0.32.1, so a fresh clone builds.

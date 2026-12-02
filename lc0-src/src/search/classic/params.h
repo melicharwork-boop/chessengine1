@@ -357,6 +357,9 @@ class SearchParams : public BaseSearchParams {
   }
   // Human-centered engine: see Search's player model and PlayerEase.
   float GetPlayerEase() const { return PlayerEase(options_); }
+  bool GetOpponentProbabilityBackup() const {
+    return options_.Get<bool>(kOpponentProbabilityBackupId);
+  }
   // Human-centered engine: the Style preset sets PlayerEase and
   // SoundnessMaxLoss together; with "Custom", the options' own values count.
   static float PlayerEase(const OptionsDict& options);
@@ -398,6 +401,7 @@ class SearchParams : public BaseSearchParams {
   static const OptionId kSoundnessTimeMsId;
   static const OptionId kPlayerEaseId;
   static const OptionId kStyleId;
+  static const OptionId kOpponentProbabilityBackupId;
 
  private:
   const int kSolidTreeThreshold;

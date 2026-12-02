@@ -19,6 +19,10 @@ StockfishTrapFinder's Maia3Net, which is the reference for the encoding.
 
 Usage (from the project's .venv, which has CPU PyTorch, onnx and maia3):
     python tools/export_maia3.py maia3-23m lc0/nets/maia3-23m.onnx
+
+Needs: pip install torch onnx onnxruntime huggingface-hub
+       pip install git+https://github.com/CSSLab/maia3
+The checkpoint is downloaded from Hugging Face on first use.
 """
 
 import argparse
@@ -134,6 +138,7 @@ def main():
     parser.add_argument("--games", default=str(ROOT / "lichess_games.tsv"), help="games for the check")
     parser.add_argument("--maia3-path", default=str(DEFAULT_MAIA3_PATH), help="folder containing maia3_net.py")
     parser.add_argument("--fp16", action="store_true", help="run the model in half precision (inputs and outputs stay float32)")
+    parser.add_argument("--no-check", action="store_true", help="skip the check against the reference wrapper")
     args = parser.parse_args()
 
     model, cfg = load_model(args.model)
@@ -166,7 +171,13 @@ def main():
     )
     print(f"Wrote {args.output} (history {cfg.history}, input width {width})")
 
-    # Check against PyTorch on real positions, encoded by the reference wrapper
+    # Check against PyTorch on real positions, encoded by the reference wrapper.
+    # StockfishTrapFinder (the reference) and lichess_games.tsv are not public,
+    # so the check is skipped when either is missing: the export itself is
+    # complete without it.
+    if args.no_check or not Path(args.games).exists() or not (Path(args.maia3_path) / "maia3_net.py").exists():
+        print("Skipped the check against the reference wrapper (StockfishTrapFinder or the games file is missing).")
+        return
     import onnxruntime as ort
 
     sys.path.insert(0, args.maia3_path)

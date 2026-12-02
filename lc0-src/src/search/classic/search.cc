@@ -3189,6 +3189,8 @@ void SearchWorker::DoBackupUpdateSingleNode(
   const bool cautious = caution > 0.0f || caution_ahead > 0.0f;
   // Human-centered engine: see PlayerEase.
   const float ease = player_computation_ ? params_.GetPlayerEase() : 0.0f;
+  const bool probability_backup =
+      search_->opponent_backend_ && params_.GetOpponentProbabilityBackup();
   const bool stockfish_floor = search_->opponent_backend_ &&
                                params_.GetOpponentStockfishFloor();
   const bool deep_tactics =
@@ -3234,7 +3236,8 @@ void SearchWorker::DoBackupUpdateSingleNode(
     // best plausible reply (see OpponentCaution), more so where this engine
     // is ahead (see OpponentCautionAhead). n is at parent_depth + 1. Beyond
     // OpponentHorizon, values are averaged as in Lc0.
-    if ((best_lean > 0.0f || cautious || ease > 0.0f) && !n->IsTerminal() &&
+    if ((best_lean > 0.0f || cautious || ease > 0.0f || probability_backup) &&
+        !n->IsTerminal() &&
         WithinHorizon(parent_depth + 1)) {
       const bool our_node = (parent_depth + 1) % 2 == 1;
       double weighted_wl = 0.0;
@@ -3250,8 +3253,17 @@ void SearchWorker::DoBackupUpdateSingleNode(
           our_node && ease > 0.0f && PlayerModelAt(parent_depth + 1);
       double player_weighted_wl = 0.0;
       double player_weight = 0.0;
+      // The opponent model's expected value, weighted by its current
+      // probabilities (see OpponentProbabilityBackup).
+      double opponent_weighted_wl = 0.0;
+      double opponent_weight = 0.0;
       for (Node* child : n->VisitedNodes()) {
         const uint32_t child_n = child->GetN();
+        if (!our_node && probability_backup && child_n > 0) {
+          const double p = child->GetOwnEdge()->GetP();
+          opponent_weighted_wl += p * child->GetWL();
+          opponent_weight += p;
+        }
         if (player_node && child_n > 0) {
           const double player_p = child->GetOwnEdge()->GetPlayerP();
           player_weighted_wl += player_p * child->GetWL();
@@ -3276,6 +3288,9 @@ void SearchWorker::DoBackupUpdateSingleNode(
         // The children's values are for the side to move at n, n's for the
         // other side, and a ply further from the game's end.
         double wl = weighted_wl / visits;
+        if (!our_node && probability_backup && opponent_weight > 0.0) {
+          wl = opponent_weighted_wl / opponent_weight;
+        }
         if (our_node) {
           wl += best_lean * (most_visited_wl - wl);
           // Coach mode: a share of the value is what a human of the player
