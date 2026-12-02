@@ -347,9 +347,7 @@ class SearchParams : public BaseSearchParams {
   float GetOpponentEngineMix() const { return kOpponentEngineMix; }
   float GetOpponentTactics() const { return kOpponentTactics; }
   // Human-centered engine: the soundness floor (see Search::ApplySoundnessFloor).
-  int GetSoundnessMaxLoss() const {
-    return options_.Get<int>(kSoundnessMaxLossId);
-  }
+  int GetSoundnessMaxLoss() const { return SoundnessMaxLoss(options_); }
   int GetSoundnessMinEval() const {
     return options_.Get<int>(kSoundnessMinEvalId);
   }
@@ -357,6 +355,12 @@ class SearchParams : public BaseSearchParams {
   int GetSoundnessTimeMs() const {
     return options_.Get<int>(kSoundnessTimeMsId);
   }
+  // Human-centered engine: see Search's player model and PlayerEase.
+  float GetPlayerEase() const { return PlayerEase(options_); }
+  // Human-centered engine: the Style preset sets PlayerEase and
+  // SoundnessMaxLoss together; with "Custom", the options' own values count.
+  static float PlayerEase(const OptionsDict& options);
+  static int SoundnessMaxLoss(const OptionsDict& options);
 
   // Search parameter IDs.
   static const OptionId kMaxPrefetchBatchId;
@@ -392,6 +396,8 @@ class SearchParams : public BaseSearchParams {
   static const OptionId kSoundnessMinEvalId;
   static const OptionId kSoundnessDepthId;
   static const OptionId kSoundnessTimeMsId;
+  static const OptionId kPlayerEaseId;
+  static const OptionId kStyleId;
 
  private:
   const int kSolidTreeThreshold;

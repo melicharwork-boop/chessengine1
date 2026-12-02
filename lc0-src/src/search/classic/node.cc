@@ -175,6 +175,33 @@ float Edge::GetP() const {
   return ret;
 }
 
+namespace {
+// Edge probabilities are compressed to 16 bits: 5 bits exponent, 11 bits
+// significand (see Edge::SetP).
+uint16_t CompressProbability(float p) {
+  constexpr int32_t roundings = (1 << 11) - (3 << 28);
+  int32_t tmp;
+  std::memcpy(&tmp, &p, sizeof(float));
+  tmp += roundings;
+  return (tmp < 0) ? 0 : static_cast<uint16_t>(tmp >> 12);
+}
+float DecompressProbability(uint16_t p) {
+  uint32_t tmp = (static_cast<uint32_t>(p) << 12) | (3 << 28);
+  float ret;
+  std::memcpy(&ret, &tmp, sizeof(uint32_t));
+  return ret;
+}
+}  // namespace
+
+void Edge::SetPlayerP(float p) {
+  assert(0.0f <= p && p <= 1.0f);
+  player_p_ = CompressProbability(p);
+}
+
+float Edge::GetPlayerP() const {
+  return player_p_ == 0 ? 0.0f : DecompressProbability(player_p_);
+}
+
 std::string Edge::DebugString() const {
   std::ostringstream oss;
   oss << "Move: " << move_.ToString(true) << " p_: " << p_

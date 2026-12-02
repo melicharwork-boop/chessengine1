@@ -48,6 +48,12 @@ extern const OptionId kOpponentModelTemperatureId;
 extern const OptionId kOpponentModelRatingId;
 extern const OptionId kOpponentModelOwnRatingId;
 
+// Human-centered engine: the player model, which predicts the moves of the
+// side this engine plays, as a human of OpponentModelOwnRating would play
+// them (see PlayerEase). Empty means: the opponent model's network, when it
+// is a Maia-3 network, with the two ratings swapped.
+extern const OptionId kPlayerModelWeightsId;
+
 // Adds the options above.
 void PopulateOpponentModelOptions(OptionsParser* parser);
 
@@ -57,6 +63,16 @@ void PopulateOpponentModelOptions(OptionsParser* parser);
 // must outlive it.
 std::unique_ptr<Backend> CreateOpponentModelBackend(
     const OptionsDict& options, std::unique_ptr<OptionsDict>* backend_options);
+
+// Human-centered engine: the backend for the player model, or null when
+// there is none: PlayerModelWeights is empty and the opponent model is not a
+// Maia-3 network. *backend_options as for CreateOpponentModelBackend.
+std::unique_ptr<Backend> CreatePlayerModelBackend(
+    const OptionsDict& options, std::unique_ptr<OptionsDict>* backend_options);
+
+// The player model's network file that `options` name, after the default
+// above, or empty when there is none.
+std::string PlayerModelWeights(const OptionsDict& options);
 
 // The shifts below change `policy`, the opponent model's probabilities for
 // the legal moves, in place. They are applied in this order, each only when

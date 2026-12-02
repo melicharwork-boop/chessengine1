@@ -25,6 +25,8 @@
   Program grant you additional permission to convey the resulting work.
 */
 
+#include <sstream>
+
 #include "chess/gamestate.h"
 #include "search/classic/search.h"
 #include "search/classic/stoppers/factory.h"
@@ -107,6 +109,12 @@ class ClassicSearch : public SearchBase {
   float opponent_rating_ = 0.0f;
   float opponent_own_rating_ = 0.0f;
   bool opponent_black_to_move_ = false;
+  // Human-centered engine: the player model's backend (see PlayerEase), the
+  // options it was created with, and what it was created from.
+  void UpdatePlayerModel();
+  std::unique_ptr<OptionsDict> player_options_;
+  std::unique_ptr<Backend> player_backend_;
+  std::string player_key_;
   std::optional<std::chrono::steady_clock::time_point> move_start_time_;
 };
 
@@ -180,11 +188,38 @@ void ClassicSearch::UpdateOpponentModel() {
   opponent_own_rating_ = own_rating;
 }
 
+void ClassicSearch::UpdatePlayerModel() {
+  // Only loaded while PlayerEase is on, as it takes GPU memory and time.
+  const bool wanted =
+      opponent_backend_ &&
+      SearchParams::PlayerEase(*options_) > 0.0f;
+  const std::string weights = wanted ? PlayerModelWeights(*options_) : "";
+  std::string key;
+  if (!weights.empty()) {
+    std::ostringstream oss;
+    oss << weights << "|"
+        << options_->Get<float>(kOpponentModelTemperatureId) << "|"
+        << options_->Get<float>(kOpponentModelOwnRatingId) << "|"
+        << options_->Get<float>(kOpponentModelRatingId);
+    key = oss.str();
+  }
+  if (key == player_key_) return;
+  // The tree's values depend on the player model.
+  tree_->TrimTreeAtHead();
+  player_backend_.reset();
+  player_options_.reset();
+  player_key_.clear();
+  if (key.empty()) return;
+  player_backend_ = CreatePlayerModelBackend(*options_, &player_options_);
+  player_key_ = key;
+}
+
 void ClassicSearch::StartSearch(const GoParams& params) {
   auto forwarder =
       std::make_unique<NonOwningUciRespondForwarder>(uci_responder_);
   if (options_->Get<Button>(kClearTree).TestAndReset()) tree_->TrimTreeAtHead();
   UpdateOpponentModel();
+  UpdatePlayerModel();
   // Opponent modeling: unless reuse is asked for, every search also starts
   // with empty caches, so that it gives the same result as in a new process.
   // The caches are keyed by the position alone, while the networks also read
@@ -192,7 +227,9 @@ void ClassicSearch::StartSearch(const GoParams& params) {
   // same position, reached by another move order, differs a little from a
   // fresh one. That shifted values by about 0.01, enough to change the move.
   if (opponent_backend_ && !options_->Get<bool>(kOpponentTreeReuseId)) {
-    for (Backend* backend : {backend_, opponent_backend_.get()}) {
+    for (Backend* backend :
+         {backend_, opponent_backend_.get(), player_backend_.get()}) {
+      if (!backend) continue;
       if (auto* cache = dynamic_cast<CachingBackend*>(backend)) {
         cache->ClearCache();
       }
@@ -215,7 +252,7 @@ void ClassicSearch::StartSearch(const GoParams& params) {
       *tree_, backend_, std::move(forwarder),
       StringsToMovelist(params.searchmoves, tree_->HeadPosition().GetBoard()),
       *move_start_time_, std::move(stopper), params.infinite, params.ponder,
-      *options_, syzygy_tb_, opponent_backend_.get());
+      *options_, syzygy_tb_, opponent_backend_.get(), player_backend_.get());
 
   LOGFILE << "Timer started at "
           << FormatTime(SteadyClockToSystemClock(*move_start_time_));

@@ -23,16 +23,35 @@ The floor runs only with an opponent model loaded, a Stockfish path set, and no 
 
 It fixes a known failure documented in [LC0_PLAN.md](LC0_PLAN.md). In the game-report position, the engine preferred the trap `19...Rd3`, which Stockfish rates +0.12 against +6.33 for `19...Re7`. With the default floor, `19...Rd3` should no longer be a candidate. This is not yet verified on that position.
 
-## 2. Ease / player model (next)
+## 2. Ease / coach mode (done)
 
-Planned design:
-- A third network, the **player model** (`PlayerModelWeights`, `PlayerModelRating`). It is Maia at the user's rating and predicts the engine's own side's moves.
-- At the engine's own nodes below the root, the node value becomes `(1 - PlayerEase) × engine value + PlayerEase × player-model expected value`. The engine value is what the search uses today. The player-model expected value is the average of the children's values weighted by the player model's probabilities. **PlayerEase** = 0 is today's engine, and 1 assumes the user plays exactly like Maia at their rating.
-- This prefers positions where natural, human moves keep the advantage, which is Hsueh and Ikeda's target-loss idea from Go, expressed inside the search.
+The engine can now also model **its own side** as a human. A third network, the **player model**, predicts the moves of the side the engine plays, as a human of `OpponentModelOwnRating` would play them:
+- **PlayerModelWeights:** the player model's network. Empty uses the opponent model's network when it is a Maia-3 network (`.onnx`), with the two ratings swapped. With Maia-1 opponent models, set it to the Maia-1 network nearest your rating.
+- **PlayerEase** (0 to 1, default 0): how much the engine assumes its own side plays like that human. Two things happen at the engine's own positions below the root, within `OpponentHorizon`:
+  - **Value.** The position's value becomes `(1 - PlayerEase) x engine value + PlayerEase x player-model expected value`. The player-model expected value is the average of the searched moves' values, weighted by the player model's probabilities.
+  - **Search.** The prior moves `PlayerEase` of the way toward the player model's probabilities, so the moves a human would actually play get searched.
 
-## 3. Presets (planned)
+At 0 the engine is exactly as before, assuming perfect play by its own side. Higher values prefer positions where natural moves keep the advantage. This is the coach idea, related to Hsueh and Ikeda's target-loss selector in Go, expressed inside the search. The player model is loaded only while PlayerEase is above 0.
 
-A `Style` option will set the weights together: Sound, Coach, Trap, Practical and Custom.
+**First check (CPU build, Maia-1 1900 main net, Maia-1 1500 opponent and player, 6,000 nodes, after 1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6):**
+- `5.Ng5` (the Fried Liver attack) scored 0.125 at PlayerEase 0. At 0.8 it fell to 0.022, while castling rose from 0.016 to 0.026.
+- The sharp line needs precise play from the attacker, so coach mode ranks it lower.
+
+These are tiny test networks, so the numbers only show that the mechanism works, not how strong it is.
+
+## 3. Style presets (done)
+
+**Style** sets PlayerEase and SoundnessMaxLoss together:
+
+| Style | PlayerEase | SoundnessMaxLoss | Intent |
+|---|---|---|---|
+| Trap | 0 | 150 | maximize the opponent's chances to go wrong |
+| Practical | 0.35 | 100 | balanced |
+| Coach | 0.7 | 60 | positions where natural moves keep the advantage |
+| Sound | 0.5 | 20 | stay near Stockfish's best, prefer the easier move |
+| Custom (default) | as set | as set | |
+
+The preset values are first guesses, to be tuned in step 3 (measurement).
 
 ## Building
 

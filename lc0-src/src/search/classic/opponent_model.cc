@@ -71,7 +71,20 @@ const OptionId kOpponentModelOwnRatingId{
          "against, that is the rating of the side this engine plays.",
      .visibility = OptionId::kAlwaysVisible}};
 
+const OptionId kPlayerModelWeightsId{
+    {.long_flag = "player-model-weights",
+     .uci_option = "PlayerModelWeights",
+     .help_text =
+         "Network that predicts the moves of the side this engine plays, as a "
+         "human of OpponentModelOwnRating would play them, used with "
+         "PlayerEase. Empty uses the opponent model's network when it is a "
+         "Maia-3 network (.onnx), told the ratings the other way round. With "
+         "Maia-1 opponent models, set it to the Maia-1 network nearest your "
+         "rating.",
+     .visibility = OptionId::kAlwaysVisible}};
+
 void PopulateOpponentModelOptions(OptionsParser* parser) {
+  parser->Add<StringOption>(kPlayerModelWeightsId) = "";
   parser->Add<StringOption>(kOpponentModelWeightsId) = "";
   parser->Add<FloatOption>(kOpponentModelTemperatureId, 0.1f, 10.0f) = 1.0f;
   parser->Add<FloatOption>(kOpponentModelRatingId, 500.0f, 3000.0f) = 1500.0f;
@@ -104,6 +117,44 @@ std::unique_ptr<Backend> CreateOpponentModelBackend(
 #else
     throw Exception("This Lc0 was built without ONNX Runtime, so it cannot "
                     "run Maia-3 opponent models.");
+#endif
+  }
+  return CreateMemCache(
+      BackendManager::Get()->CreateFromParams(**backend_options),
+      **backend_options);
+}
+
+std::string PlayerModelWeights(const OptionsDict& options) {
+  const std::string weights = options.Get<std::string>(kPlayerModelWeightsId);
+  if (!weights.empty()) return weights;
+  const std::string opponent =
+      options.Get<std::string>(kOpponentModelWeightsId);
+  return opponent.ends_with(".onnx") ? opponent : std::string();
+}
+
+std::unique_ptr<Backend> CreatePlayerModelBackend(
+    const OptionsDict& options, std::unique_ptr<OptionsDict>* backend_options) {
+  const std::string weights = PlayerModelWeights(options);
+  if (weights.empty()) return nullptr;
+  const float temperature = options.Get<float>(kOpponentModelTemperatureId);
+  *backend_options = std::make_unique<OptionsDict>(&options);
+  (*backend_options)->Set<std::string>(SharedBackendParams::kWeightsId, weights);
+  (*backend_options)
+      ->Set<float>(SharedBackendParams::kPolicySoftmaxTemp, temperature);
+  if (weights.ends_with(".onnx")) {
+#ifdef USE_MAIA3
+    // The player is the side to move, at its own rating, against the
+    // opponent's.
+    return CreateMemCache(
+        MakeMaia3Backend(
+            {.model_path = weights,
+             .temperature = temperature,
+             .rating = options.Get<float>(kOpponentModelOwnRatingId),
+             .opponent_rating = options.Get<float>(kOpponentModelRatingId)}),
+        **backend_options);
+#else
+    throw Exception("This Lc0 was built without ONNX Runtime, so it cannot "
+                    "run Maia-3 player models.");
 #endif
   }
   return CreateMemCache(

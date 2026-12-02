@@ -62,7 +62,8 @@ class Search {
          std::chrono::steady_clock::time_point start_time,
          std::unique_ptr<SearchStopper> stopper, bool infinite, bool ponder,
          const OptionsDict& options, SyzygyTablebase* syzygy_tb,
-         Backend* opponent_backend = nullptr);
+         Backend* opponent_backend = nullptr,
+         Backend* player_backend = nullptr);
 
   ~Search();
 
@@ -221,6 +222,9 @@ class Search {
   BackendAttributes backend_attributes_;
   // Opponent modeling: the opponent model's network, or null when off.
   Backend* const opponent_backend_;
+  // Human-centered engine: the player model's network, or null when off (see
+  // PlayerEase and SearchWorker::PlayerModelAt).
+  Backend* const player_backend_;
   const SearchParams params_;
   const MoveList searchmoves_;
   const std::chrono::steady_clock::time_point start_time_;
@@ -415,7 +419,8 @@ class SearchWorker {
     bool IsExtendable() const { return !is_collision && !node->IsTerminal(); }
     bool IsCollision() const { return is_collision; }
     bool CanEvalOutOfOrder() const {
-      return (is_cache_hit && (!opponent_queried || opponent_cache_hit)) ||
+      return (is_cache_hit && (!opponent_queried || opponent_cache_hit) &&
+              (!player_queried || player_cache_hit)) ||
              node->IsTerminal();
     }
 
@@ -436,6 +441,11 @@ class SearchWorker {
     std::unique_ptr<EvalResult> opponent_eval;
     bool opponent_queried = false;
     bool opponent_cache_hit = false;
+    // Human-centered engine: at this engine's nodes below the root, the player
+    // model's evaluation (see PlayerModelAt).
+    std::unique_ptr<EvalResult> player_eval;
+    bool player_queried = false;
+    bool player_cache_hit = false;
     // Opponent modeling: the opponent's moves' scores from a quick tactical
     // look, in centipawns for the opponent (see OpponentTactics).
     std::vector<int> tactics_scores;
@@ -532,6 +542,13 @@ class SearchWorker {
   bool OpponentModelAt(int depth) const {
     return depth % 2 == 0 && WithinHorizon(depth);
   }
+  // Human-centered engine: whether the player model predicts this engine's
+  // moves at a node of this depth: where this engine is to move, below the
+  // root, within OpponentHorizon, with PlayerEase on.
+  bool PlayerModelAt(int depth) const {
+    return search_->player_backend_ && depth % 2 == 1 && depth > 1 &&
+           WithinHorizon(depth) && params_.GetPlayerEase() > 0.0f;
+  }
   // Opponent modeling: whether a node of this depth is within OpponentHorizon,
   // where values are recomputed with OpponentBestLean and OpponentCaution.
   // Beyond it, the search is Lc0's own.
@@ -576,6 +593,8 @@ class SearchWorker {
   std::unique_ptr<BackendComputation> computation_;
   // Opponent modeling: the opponent model's computation, or null when off.
   std::unique_ptr<BackendComputation> opponent_computation_;
+  // Human-centered engine: the player model's computation, or null when off.
+  std::unique_ptr<BackendComputation> player_computation_;
   int task_workers_;
   int target_minibatch_size_;
   int max_out_of_order_;

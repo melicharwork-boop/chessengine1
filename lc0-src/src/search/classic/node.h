@@ -97,6 +97,12 @@ class Edge {
   float GetP() const;
   void SetP(float val);
 
+  // Human-centered engine: the player model's probability for this move, at
+  // positions where this engine's side is to move (see PlayerEase). 0 when
+  // there is no player model.
+  float GetPlayerP() const;
+  void SetPlayerP(float val);
+
   // Debug information about the edge.
   std::string DebugString() const;
 
@@ -109,6 +115,8 @@ class Edge {
   // Probability that this move will be made, from the policy head of the neural
   // network; compressed to a 16 bit format (5 bits exp, 11 bits significand).
   uint16_t p_ = 0;
+  // Human-centered engine: see GetPlayerP(), in the same format as p_.
+  uint16_t player_p_ = 0;
   friend class Node;
 };
 

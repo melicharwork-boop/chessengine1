@@ -727,6 +727,57 @@ const OptionId SearchParams::kSoundnessTimeMsId{
     "soundness-time-ms", "SoundnessTimeMs",
     "Soundness floor: the most time, in milliseconds, Stockfish may take to "
     "score the moves. It counts against the search's own time."};
+const OptionId SearchParams::kPlayerEaseId{
+    "player-ease", "PlayerEase",
+    "Coach mode: how much the engine assumes its own side is played by a "
+    "human of OpponentModelOwnRating, using the player model "
+    "(PlayerModelWeights). Where this engine is to move, a position's value "
+    "becomes this share of the player model's expected result, plus the rest "
+    "of the engine's own value. 0 assumes perfect play by its own side, as "
+    "before; higher values prefer positions where natural moves keep the "
+    "advantage. It also steers that share of the search toward the moves "
+    "the player model expects."};
+const OptionId SearchParams::kStyleId{
+    "style", "Style",
+    "A preset for the human-centered settings. Trap: maximize the opponent's "
+    "chances to go wrong (PlayerEase 0, SoundnessMaxLoss 150). Practical: "
+    "balanced (PlayerEase 0.35, SoundnessMaxLoss 100). Coach: positions where "
+    "natural moves keep the advantage (PlayerEase 0.7, SoundnessMaxLoss 60). "
+    "Sound: stay close to Stockfish's best, preferring the easier of near-equal "
+    "moves (PlayerEase 0.5, SoundnessMaxLoss 20). Custom: PlayerEase and "
+    "SoundnessMaxLoss as set."};
+
+namespace {
+struct StylePreset {
+  const char* name;
+  float player_ease;
+  int soundness_max_loss;
+};
+constexpr StylePreset kStylePresets[] = {
+    {"Trap", 0.0f, 150},
+    {"Practical", 0.35f, 100},
+    {"Coach", 0.7f, 60},
+    {"Sound", 0.5f, 20},
+};
+const StylePreset* FindStylePreset(const OptionsDict& options) {
+  const std::string style = options.Get<std::string>(SearchParams::kStyleId);
+  for (const auto& preset : kStylePresets) {
+    if (style == preset.name) return &preset;
+  }
+  return nullptr;
+}
+}  // namespace
+
+float SearchParams::PlayerEase(const OptionsDict& options) {
+  const StylePreset* preset = FindStylePreset(options);
+  return preset ? preset->player_ease : options.Get<float>(kPlayerEaseId);
+}
+
+int SearchParams::SoundnessMaxLoss(const OptionsDict& options) {
+  const StylePreset* preset = FindStylePreset(options);
+  return preset ? preset->soundness_max_loss
+                : options.Get<int>(kSoundnessMaxLossId);
+}
 
 void BaseSearchParams::Populate(OptionsParser* options) {
   // Here the uci optimized defaults" are set.
@@ -857,6 +908,10 @@ void SearchParams::Populate(OptionsParser* options) {
                           kSoundnessNoLimit) = -kSoundnessNoLimit;
   options->Add<IntOption>(kSoundnessDepthId, 1, 60) = 14;
   options->Add<IntOption>(kSoundnessTimeMsId, 50, 600000) = 2000;
+  options->Add<FloatOption>(kPlayerEaseId, 0.0f, 1.0f) = 0.0f;
+  std::vector<std::string> styles = {"Custom", "Trap", "Practical", "Coach",
+                                     "Sound"};
+  options->Add<ChoiceOption>(kStyleId, styles) = "Custom";
 }
 
 BaseSearchParams::BaseSearchParams(const OptionsDict& options)

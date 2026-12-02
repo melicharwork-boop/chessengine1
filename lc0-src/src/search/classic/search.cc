@@ -180,7 +180,8 @@ Search::Search(const NodeTree& tree, Backend* backend,
                std::chrono::steady_clock::time_point start_time,
                std::unique_ptr<SearchStopper> stopper, bool infinite,
                bool ponder, const OptionsDict& options,
-               SyzygyTablebase* syzygy_tb, Backend* opponent_backend)
+               SyzygyTablebase* syzygy_tb, Backend* opponent_backend,
+               Backend* player_backend)
     : ok_to_respond_bestmove_(!infinite && !ponder),
       stopper_(std::move(stopper)),
       root_node_(tree.GetCurrentHead()),
@@ -189,6 +190,7 @@ Search::Search(const NodeTree& tree, Backend* backend,
       backend_(backend),
       backend_attributes_(backend->GetAttributes()),
       opponent_backend_(opponent_backend),
+      player_backend_(opponent_backend ? player_backend : nullptr),
       params_(options),
       searchmoves_(searchmoves),
       start_time_(start_time),
@@ -210,6 +212,13 @@ Search::Search(const NodeTree& tree, Backend* backend,
   }
   if (opponent_backend_ && searchmoves_.empty() && root_move_filter_.empty()) {
     ApplySoundnessFloor();
+  }
+  if (opponent_backend_ && !player_backend_ && params_.GetPlayerEase() > 0.0f) {
+    std::vector<ThinkingInfo> info(1);
+    info.back().comment =
+        "PlayerEase is off: set PlayerModelWeights, or use a Maia-3 (.onnx) "
+        "opponent model.";
+    uci_responder_->OutputThinkingInfo(&info);
   }
   contempt_mode_ = params_.GetContemptMode();
   // Make sure the contempt mode is never "play" beyond this point.
@@ -1927,6 +1936,10 @@ void SearchWorker::InitializeIteration(
   opponent_computation_ = search_->opponent_backend_
                               ? search_->opponent_backend_->CreateComputation()
                               : nullptr;
+  player_computation_ = search_->player_backend_ &&
+                                params_.GetPlayerEase() > 0.0f
+                            ? search_->player_backend_->CreateComputation()
+                            : nullptr;
   minibatch_.clear();
   minibatch_.reserve(2 * target_minibatch_size_);
 }
@@ -2155,6 +2168,7 @@ void SearchWorker::ProcessPickedTask(int start_idx, int end_idx,
                   },
                   picked_node.opponent_eval->AsPtr()) ==
               BackendComputation::FETCHED_IMMEDIATELY;
+          // (The player model, below, is asked at this engine's nodes only.)
           // A quick tactical look at each of the opponent's moves, on the
           // absolute board (see OpponentTactics).
           if (params_.GetOpponentTactics() > 0.0f) {
@@ -2170,6 +2184,21 @@ void SearchWorker::ProcessPickedTask(int start_idx, int end_idx,
             picked_node.tactics_scores =
                 ScoreOpponentMoves(PositionToFen(history.Last()), moves);
           }
+        }
+        // Human-centered engine: this engine's nodes below the root also get
+        // the player model's move probabilities (see PlayerModelAt).
+        if (player_computation_ && PlayerModelAt(picked_node.depth)) {
+          picked_node.player_eval = std::make_unique<EvalResult>();
+          picked_node.player_eval->p.resize(legal_moves.size());
+          picked_node.player_queried = true;
+          picked_node.player_cache_hit =
+              player_computation_->AddInput(
+                  EvalPosition{
+                      .pos = history.GetPositions(),
+                      .legal_moves = legal_moves,
+                  },
+                  picked_node.player_eval->AsPtr()) ==
+              BackendComputation::FETCHED_IMMEDIATELY;
         }
       }
     }
@@ -3013,6 +3042,9 @@ void SearchWorker::RunNNComputation() {
   if (opponent_computation_ && opponent_computation_->UsedBatchSize() > 0) {
     opponent_computation_->ComputeBlocking();
   }
+  if (player_computation_ && player_computation_->UsedBatchSize() > 0) {
+    player_computation_->ComputeBlocking();
+  }
 }
 
 // 5. Retrieve NN computations (and terminal values) into nodes.
@@ -3085,8 +3117,24 @@ void SearchWorker::FetchSingleNodeResult(NodeToProcess* node_to_process) {
   if (node_to_process->opponent_queried && min_probability > 0.0f) {
     DropUnlikelyMoves(policy, min_probability);
   }
-  for (size_t p_idx = 0; auto& edge : node->Edges()) {
-    edge.edge()->SetP(policy[p_idx++]);
+  // Human-centered engine: at this engine's nodes, the player model's
+  // probabilities are kept on the edges, and PlayerEase of the prior moves
+  // toward them, so that the moves a human would play get searched.
+  if (node_to_process->player_queried &&
+      node_to_process->player_eval->p.size() == policy.size()) {
+    const float ease = params_.GetPlayerEase();
+    const std::vector<float>& player = node_to_process->player_eval->p;
+    for (size_t p_idx = 0; auto& edge : node->Edges()) {
+      const float player_p = std::clamp(player[p_idx], 0.0f, 1.0f);
+      edge.edge()->SetPlayerP(player_p);
+      edge.edge()->SetP(std::clamp(
+          policy[p_idx] + ease * (player_p - policy[p_idx]), 0.0f, 1.0f));
+      ++p_idx;
+    }
+  } else {
+    for (size_t p_idx = 0; auto& edge : node->Edges()) {
+      edge.edge()->SetP(policy[p_idx++]);
+    }
   }
   // Add Dirichlet noise if enabled and at root.
   if (params_.GetNoiseEpsilon() && node == search_->root_node_) {
@@ -3139,6 +3187,8 @@ void SearchWorker::DoBackupUpdateSingleNode(
                                   ? params_.GetOpponentCautionAhead()
                                   : 0.0f;
   const bool cautious = caution > 0.0f || caution_ahead > 0.0f;
+  // Human-centered engine: see PlayerEase.
+  const float ease = player_computation_ ? params_.GetPlayerEase() : 0.0f;
   const bool stockfish_floor = search_->opponent_backend_ &&
                                params_.GetOpponentStockfishFloor();
   const bool deep_tactics =
@@ -3184,7 +3234,7 @@ void SearchWorker::DoBackupUpdateSingleNode(
     // best plausible reply (see OpponentCaution), more so where this engine
     // is ahead (see OpponentCautionAhead). n is at parent_depth + 1. Beyond
     // OpponentHorizon, values are averaged as in Lc0.
-    if ((best_lean > 0.0f || cautious) && !n->IsTerminal() &&
+    if ((best_lean > 0.0f || cautious || ease > 0.0f) && !n->IsTerminal() &&
         WithinHorizon(parent_depth + 1)) {
       const bool our_node = (parent_depth + 1) % 2 == 1;
       double weighted_wl = 0.0;
@@ -3194,8 +3244,19 @@ void SearchWorker::DoBackupUpdateSingleNode(
       // The opponent's replies: their values for the side to move at n, and
       // their plausibility (see OpponentCaution).
       std::vector<std::pair<double, double>> replies;  // (value, plausibility)
+      // The player model's expected value, over the moves searched so far,
+      // weighted by its probabilities (see PlayerEase).
+      const bool player_node =
+          our_node && ease > 0.0f && PlayerModelAt(parent_depth + 1);
+      double player_weighted_wl = 0.0;
+      double player_weight = 0.0;
       for (Node* child : n->VisitedNodes()) {
         const uint32_t child_n = child->GetN();
+        if (player_node && child_n > 0) {
+          const double player_p = child->GetOwnEdge()->GetPlayerP();
+          player_weighted_wl += player_p * child->GetWL();
+          player_weight += player_p;
+        }
         weighted_wl += static_cast<double>(child_n) * child->GetWL();
         visits += child_n;
         if (child_n > most_visits) {
@@ -3217,6 +3278,11 @@ void SearchWorker::DoBackupUpdateSingleNode(
         double wl = weighted_wl / visits;
         if (our_node) {
           wl += best_lean * (most_visited_wl - wl);
+          // Coach mode: a share of the value is what a human of the player
+          // model's rating would get from here (see PlayerEase).
+          if (player_node && player_weight > 0.0) {
+            wl += ease * (player_weighted_wl / player_weight - wl);
+          }
         } else {
           // The reply that, weighted by its plausibility, gains the opponent
           // most over the expected value: a reply at least
