@@ -34,7 +34,7 @@ The engine can now also model **its own side** as a human. A third network, the 
 At 0 the engine is exactly as before, assuming perfect play by its own side. Higher values prefer positions where natural moves keep the advantage. This is the coach idea, related to Hsueh and Ikeda's target-loss selector in Go, expressed inside the search. The player model is loaded only while PlayerEase is above 0.
 
 **First check (CPU build, Maia-1 1900 main net, Maia-1 1500 opponent and player, 6,000 nodes, after 1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6):**
-- `5.Ng5` (the Fried Liver attack) scored 0.125 at PlayerEase 0. At 0.8 it fell to 0.022, while castling rose from 0.016 to 0.026.
+- `4.Ng5` (the Fried Liver attack) scored 0.125 at PlayerEase 0. At 0.8 it fell to 0.022, while castling rose from 0.016 to 0.026.
 - The sharp line needs precise play from the attacker, so coach mode ranks it lower.
 
 These are tiny test networks, so the numbers only show that the mechanism works, not how strong it is.
