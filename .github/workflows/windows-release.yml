@@ -88,6 +88,13 @@ jobs:
           Write-Host "CUDA at $env:CUDA_PATH"
           & "$env:CUDA_PATH\bin\nvcc.exe" --version
           cd lc0-src
+          # The zlib 1.2.11 wrap's source (zlib.net/fossils) no longer matches
+          # its hash; take the current zlib wrap from Meson's WrapDB, which
+          # has a GitHub mirror as fallback.
+          Remove-Item subprojects\zlib.wrap
+          meson wrap install zlib
+          if ($LASTEXITCODE -ne 0) { throw "meson wrap install zlib failed" }
+          Get-Content subprojects\zlib.wrap
           # No -Dcc_cuda and no native arch: nvcc builds for every major GPU
           # generation CUDA 13 supports (Turing, RTX 20xx, and newer).
           meson setup build --backend ninja --buildtype release `
