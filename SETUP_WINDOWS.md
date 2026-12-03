@@ -24,20 +24,20 @@ Pick a folder with **no spaces** in its path, for example `C:\chess`. In Command
 ```
 mkdir C:\chess
 cd C:\chess
-git clone https://github.com/YOUR-GITHUB-NAME/human-chess-engine
-cd human-chess-engine
+git clone https://github.com/melicharwork-boop/chessengine1
+cd chessengine1
 ```
-Replace `YOUR-GITHUB-NAME` with your GitHub user name. If Git asks you to sign in, sign in with your GitHub account.
+If Git asks you to sign in, sign in with your GitHub account.
 
 ## 3. ONNX Runtime (runs Maia-3 on your graphics card)
 
 1. Download `onnxruntime-win-x64-gpu_cuda13-1.31.0.zip` from https://github.com/microsoft/onnxruntime/releases/tag/v1.31.0 (under "Assets").
-2. Create the folder `C:\chess\human-chess-engine\lc0`, and unzip the file into it. Check that this folder now exists:
-   `C:\chess\human-chess-engine\lc0\onnxruntime-win-x64-gpu_cuda13-1.31.0\include`
+2. Create the folder `C:\chess\chessengine1\lc0`, and unzip the file into it. Check that this folder now exists:
+   `C:\chess\chessengine1\lc0\onnxruntime-win-x64-gpu_cuda13-1.31.0\include`
 
 ## 4. Python packages: cuDNN and the Maia-3 exporter
 
-In Command Prompt, inside `C:\chess\human-chess-engine`:
+In Command Prompt, inside `C:\chess\chessengine1`:
 ```
 python -m venv .venv
 .venv\Scripts\pip install nvidia-cudnn-cu13 torch onnx onnxruntime huggingface-hub
@@ -60,15 +60,15 @@ This takes 10 to 20 minutes. At the end it prints `Lc0 built: ...\lc0-src\build\
    ```
    This downloads Maia-3 and converts it. It prints `Wrote lc0\nets\maia3-23m-fp16.onnx`.
 2. **Lc0's main network:** download a network from https://lczero.org/play/networks/bestnets/, for example a BT4 network. Alternatively, the `.pb.gz` file that comes inside the Lc0 v0.32.1 Windows download works. Save it in `lc0\nets\`.
-3. **Stockfish:** download Stockfish for Windows (AVX2 version) from https://stockfishchess.org/download/. Save `stockfish.exe` as `C:\chess\human-chess-engine\lc0\stockfish.exe`.
+3. **Stockfish:** download Stockfish for Windows (AVX2 version) from https://stockfishchess.org/download/. Save `stockfish.exe` as `C:\chess\chessengine1\lc0\stockfish.exe`.
 
 ## 7. Settings file
 
-Create a text file `C:\chess\human-chess-engine\lc0-src\build\lc0.config` (Notepad works; choose "All files" when saving). Put in it:
+Create a text file `C:\chess\chessengine1\lc0-src\build\lc0.config` (Notepad works; choose "All files" when saving). Put in it:
 ```
---weights=C:\chess\human-chess-engine\lc0\nets\YOUR-MAIN-NETWORK.pb.gz
---opponent-model-weights=C:\chess\human-chess-engine\lc0\nets\maia3-23m-fp16.onnx
---opponent-stockfish-path=C:\chess\human-chess-engine\lc0\stockfish.exe
+--weights=C:\chess\chessengine1\lc0\nets\YOUR-MAIN-NETWORK.pb.gz
+--opponent-model-weights=C:\chess\chessengine1\lc0\nets\maia3-23m-fp16.onnx
+--opponent-stockfish-path=C:\chess\chessengine1\lc0\stockfish.exe
 --opponent-model-rating=2100
 --opponent-model-own-rating=2100
 --style=Practical
@@ -78,7 +78,7 @@ Replace `YOUR-MAIN-NETWORK.pb.gz` with the network file's name. Ratings are **Li
 
 ## 8. Use it in a chess GUI
 
-Start with **Nibbler** (https://github.com/rooklift/nibbler/releases). It shows the engine's per-move statistics, which is where tuning happens. En Croissant (https://encroissant.org) also works, but it hides the engine's extra information lines. In the GUI, add an engine and choose `C:\chess\human-chess-engine\lc0-src\build\lc0.exe`.
+Start with **Nibbler** (https://github.com/rooklift/nibbler/releases). It shows the engine's per-move statistics, which is where tuning happens. En Croissant (https://encroissant.org) also works, but it hides the engine's extra information lines. In the GUI, add an engine and choose `C:\chess\chessengine1\lc0-src\build\lc0.exe`.
 
 The settings you will change most, in the engine's options:
 
