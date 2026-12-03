@@ -22,8 +22,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # ONNX Runtime with its CUDA 13 execution provider. The engine is compiled
-  # against this exact version and ships its DLLs.
+  # ONNX Runtime with its CUDA 13 execution provider (from NuGet). The engine
+  # is compiled against this exact version and ships its DLLs.
   ORT_VERSION: "1.31.0"
   # The CUDA toolkit the engine is compiled with. Its runtime DLLs ship in
   # cuda-runtime-windows-x64.zip. CUDA 13 needs NVIDIA driver 580 or newer.
@@ -41,36 +41,22 @@ jobs:
 
       - name: Download ONNX Runtime
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          # Look the package up through the API. Prefer ORT_VERSION; if that
-          # release doesn't exist, take the newest release that has a Windows
-          # CUDA 13 package (the C/C++ API is backward compatible).
-          $pattern = "^onnxruntime-win-x64-gpu_cuda13-.*\.zip$"
-          $releases = gh api "repos/microsoft/onnxruntime/releases?per_page=30" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw "Could not list ONNX Runtime releases" }
-          foreach ($r in $releases) {
-            $names = ($r.assets | Where-Object { $_.name -match "win-x64" } | ForEach-Object { $_.name }) -join ", "
-            Write-Host "$($r.tag_name) (prerelease: $($r.prerelease)): $names"
-          }
-          $candidates = $releases | Where-Object { -not $_.prerelease -and -not $_.draft -and ($_.assets | Where-Object { $_.name -match $pattern }) }
-          $chosen = $candidates | Where-Object { $_.tag_name -eq "v$env:ORT_VERSION" } | Select-Object -First 1
-          if (-not $chosen) {
-            $chosen = $candidates | Select-Object -First 1
-            if (-not $chosen) { throw "No ONNX Runtime release has a Windows CUDA 13 package" }
-            Write-Host "::warning::ONNX Runtime v$env:ORT_VERSION has no Windows CUDA 13 package; using $($chosen.tag_name)"
-          }
-          $asset = $chosen.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
-          "ORT_TAG=$($chosen.tag_name)" >> $env:GITHUB_ENV
-          Write-Host "Downloading $($asset.browser_download_url)"
-          curl.exe -L --fail --retry 3 -o ort.zip $asset.browser_download_url
-          if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime download failed" }
+          # NuGet's Microsoft.ML.OnnxRuntime.Gpu.Windows package: headers,
+          # import libraries and DLLs, built with CUDA 13 since 1.27.
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.gpu.windows/$env:ORT_VERSION/microsoft.ml.onnxruntime.gpu.windows.$env:ORT_VERSION.nupkg"
+          curl.exe -L --fail --retry 3 -o ort.zip $url
+          if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime $env:ORT_VERSION download failed" }
           Expand-Archive ort.zip -DestinationPath C:\ort
-          $dir = (Get-ChildItem C:\ort -Directory | Select-Object -First 1).FullName
-          Get-ChildItem "$dir\lib" | Format-Table Name, Length
-          if (-not (Test-Path "$dir\lib\onnxruntime_providers_cuda.dll")) { throw "This ONNX Runtime package has no CUDA provider" }
-          "ORT_DIR=$dir" >> $env:GITHUB_ENV
+          $lib = "C:\ort\runtimes\win-x64\native"
+          $include = "C:\ort\buildTransitive\native\include"
+          Get-ChildItem $lib | Format-Table Name, Length
+          foreach ($f in "$lib\onnxruntime.lib", "$lib\onnxruntime_providers_cuda.dll", "$include\onnxruntime_cxx_api.h") {
+            if (-not (Test-Path $f)) { throw "Missing $f in the ONNX Runtime package" }
+          }
+          "ORT_LIB=$lib" >> $env:GITHUB_ENV
+          "ORT_INCLUDE=$include" >> $env:GITHUB_ENV
+          "ORT_LICENSE=C:\ort\LICENSE" >> $env:GITHUB_ENV
 
       - uses: actions/setup-python@v5
         with:
@@ -109,7 +95,7 @@ jobs:
             -Dplain_cuda=true -Dnative_cuda=false -Dcudnn=false `
             -Ddx=false -Dopencl=false -Dblas=false -Dgtest=false `
             "-Dcudnn_include=$env:CUDA_PATH\include" "-Dcudnn_libdirs=$env:CUDA_PATH\lib\x64" `
-            -Donnx=true "-Donnx_libdir=$env:ORT_DIR\lib" "-Donnx_include=$env:ORT_DIR\include"
+            -Donnx=true "-Donnx_libdir=$env:ORT_LIB" "-Donnx_include=$env:ORT_INCLUDE"
           if ($LASTEXITCODE -ne 0) {
             Get-Content build\meson-logs\meson-log.txt -Tail 200
             throw "meson setup failed"
@@ -131,12 +117,11 @@ jobs:
           # The engine, ONNX Runtime and the Visual C++ runtime (app-local, so
           # the PC needs no separate Visual C++ install)
           Copy-Item lc0-src\build\lc0.exe $engine
-          Copy-Item "$env:ORT_DIR\lib\onnxruntime*.dll" $engine
+          Copy-Item "$env:ORT_LIB\onnxruntime*.dll" $engine
           $crt = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
           Copy-Item "$($crt.FullName)\*.dll" $engine
           Copy-Item lc0-src\COPYING "$engine\licenses\lc0-COPYING.txt"
-          Copy-Item "$env:ORT_DIR\LICENSE" "$engine\licenses\onnxruntime-LICENSE.txt"
-          if (Test-Path "$env:ORT_DIR\ThirdPartyNotices.txt") { Copy-Item "$env:ORT_DIR\ThirdPartyNotices.txt" "$engine\licenses\onnxruntime-ThirdPartyNotices.txt" }
+          Copy-Item $env:ORT_LICENSE "$engine\licenses\onnxruntime-LICENSE.txt"
 
           # CUDA runtime DLLs: cudart and cuBLAS for the engine; cuBLAS, cuFFT
           # and NVRTC for ONNX Runtime's CUDA provider and cuDNN
