@@ -15,7 +15,7 @@ The engine needs NVIDIA driver **580 or newer**. Update it with the **NVIDIA App
 3. Double-click it. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. (It shows this for any downloaded script that isn't signed.)
 4. A menu opens. Press **1** (Install or update everything).
 
-The first install downloads about 2.5 GB, so it can take a while. It puts everything in `C:\chess\engine`:
+The first install downloads about 2 GB, so it can take a while. It puts everything in `C:\chess\engine`:
 
 | Folder | What is in it |
 |---|---|

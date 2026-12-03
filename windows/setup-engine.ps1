@@ -373,7 +373,7 @@ function Invoke-Update {
     if ($State["runtime_id"] -eq $manifest.runtime.id -and (Test-Path (Join-Path $EngineDir "cudnn64_9.dll"))) {
         Good "Up to date ($($manifest.runtime.id))"
     } else {
-        Info "Downloading $($manifest.runtime.id), about 1 GB. This takes a while..."
+        Info "Downloading $($manifest.runtime.id), about 1.2 GB. This takes a while..."
         $zip = Join-Path $tmp $manifest.runtime.file
         Get-Asset $manifest.runtime.file $zip $manifest.runtime.sha256
         Expand-Zip $zip $EngineDir
