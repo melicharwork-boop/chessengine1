@@ -60,9 +60,17 @@ jobs:
 
       - name: Download ONNX Runtime
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $name = "onnxruntime-win-x64-gpu_cuda13-$env:ORT_VERSION"
-          curl.exe -L --fail --retry 3 -o ort.zip "https://github.com/microsoft/onnxruntime/releases/download/v$env:ORT_VERSION/$name.zip"
+          # Look the asset up through the API instead of guessing its URL
+          $release = gh api "repos/microsoft/onnxruntime/releases/tags/v$env:ORT_VERSION" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime release v$env:ORT_VERSION not found" }
+          $release.assets | ForEach-Object { Write-Host $_.name }
+          $asset = $release.assets | Where-Object { $_.name -match "^onnxruntime-win-x64-gpu_cuda13-.*\.zip$" } | Select-Object -First 1
+          if (-not $asset) { throw "No Windows CUDA 13 package in ONNX Runtime v$env:ORT_VERSION" }
+          Write-Host "Downloading $($asset.browser_download_url)"
+          curl.exe -L --fail --retry 3 -o ort.zip $asset.browser_download_url
           if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime download failed" }
           Expand-Archive ort.zip -DestinationPath C:\ort
           $dir = (Get-ChildItem C:\ort -Directory | Select-Object -First 1).FullName
