@@ -1,86 +1,51 @@
 # Setting Up the Engine on Your Windows PC
 
-This guide is for a Windows 10/11 PC with an NVIDIA graphics card. It was written for a Ryzen 7 7800X3D and an RTX 3060 Ti. You don't need to know how to code. Follow the steps in order, and copy the commands exactly.
+This guide is for a Windows 10 or 11 PC with an NVIDIA graphics card (RTX 20xx or newer). It was written for a Ryzen 7 7800X3D and an RTX 3060 Ti. You don't need to install any programming tools: GitHub builds the engine, and a small manager program downloads and sets up everything else.
 
-Set aside about an hour, mostly for downloads. If a step fails, copy the error text and send it to Claude.
+If a step fails, copy the red error text and send it to Claude.
 
-> Note: the upstream author built this engine on Windows with these steps. Claude tested the new features on a Linux CPU build, not yet on Windows.
+## 1. Update the NVIDIA driver (once)
 
-## 1. Install the tools (once)
+The engine needs NVIDIA driver **580 or newer**. Update it with the **NVIDIA App**, or from https://www.nvidia.com/Download/index.aspx, then restart the PC. That is the only thing you install yourself.
 
-1. **NVIDIA driver:** update it from the NVIDIA App or nvidia.com.
-2. **Git for Windows:** https://git-scm.com/download/win (all default choices).
-3. **Python 3.12:** https://www.python.org/downloads/. On the first installer screen, tick **"Add python.exe to PATH"**.
-4. **Visual Studio 2022 Build Tools:** https://visualstudio.microsoft.com/visual-cpp-build-tools/. In the installer, tick **"Desktop development with C++"**.
-5. **CUDA Toolkit 13:** https://developer.nvidia.com/cuda-downloads (Windows, x86_64, exe local).
-6. Open **Command Prompt** (press Start, type `cmd`) and run:
-   ```
-   python -m pip install --user meson ninja
-   ```
+## 2. Run the engine manager
 
-## 2. Get the engine's code
+1. Open the latest release: https://github.com/melicharwork-boop/chessengine1/releases/latest
+2. Under **Assets**, download **`Install-or-Update-Engine.bat`**.
+3. Double-click it. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. (It shows this for any downloaded script that isn't signed.)
+4. A menu opens. Press **1** (Install or update everything).
 
-Pick a folder with **no spaces** in its path, for example `C:\chess`. In Command Prompt:
-```
-mkdir C:\chess
-cd C:\chess
-git clone https://github.com/melicharwork-boop/chessengine1
-cd chessengine1
-```
-If Git asks you to sign in, sign in with your GitHub account.
+The first install downloads about 2.5 GB, so it can take a while. It puts everything in `C:\chess\engine`:
 
-## 3. ONNX Runtime (runs Maia-3 on your graphics card)
+| Folder | What is in it |
+|---|---|
+| `engine\` | `lc0.exe` (the engine), the NVIDIA CUDA and cuDNN files it needs, and `lc0.config` (its settings) |
+| `nets\` | Maia-3 (the human move model, `maia3-23m-fp16.onnx`) and the Lc0 main network (BT4) |
+| `stockfish\` | the latest Stockfish, which the engine uses for its soundness check |
+| `nibbler\` | the Nibbler chess GUI |
 
-1. Download `onnxruntime-win-x64-gpu_cuda13-1.31.0.zip` from https://github.com/microsoft/onnxruntime/releases/tag/v1.31.0 (under "Assets").
-2. Create the folder `C:\chess\chessengine1\lc0`, and unzip the file into it. Check that this folder now exists:
-   `C:\chess\chessengine1\lc0\onnxruntime-win-x64-gpu_cuda13-1.31.0\include`
+It also puts two shortcuts on your desktop: **Nibbler** and **Chess engine manager**. The manager shortcut opens the same menu again. You can delete the downloaded `.bat` file afterwards.
 
-## 4. Python packages: cuDNN and the Maia-3 exporter
+To install somewhere else, drag a folder onto the `.bat` file, or run `Install-or-Update-Engine.bat D:\chess\engine` in Command Prompt.
 
-In Command Prompt, inside `C:\chess\chessengine1`:
-```
-python -m venv .venv
-.venv\Scripts\pip install nvidia-cudnn-cu13 torch onnx onnxruntime huggingface-hub
-.venv\Scripts\pip install git+https://github.com/CSSLab/maia3
-```
+## 3. The manager's menu
 
-## 5. Build the engine
+| Key | What it does |
+|---|---|
+| **1** Install or update everything | Downloads only what has a newer version: the engine (each time GitHub builds a new one), the NVIDIA files, Maia-3, the recommended Lc0 network, Stockfish and Nibbler. Your settings stay as they are. Close your chess GUI first. |
+| **2** Change the engine's settings | Style, the two ratings, soundness, player ease, which networks the engine uses, and Stockfish threads. **9** opens the settings file in Notepad for every other option; **R** resets to the defaults. |
+| **3** Download more networks | Other Maia-3 sizes (5M is faster, 79M is slightly more accurate and 2.4 times slower) and other Lc0 networks, from the strongest (BT4) to the fastest (T1 256x10). After a download it asks whether the engine should use it. **D** deletes one you no longer need. |
+| **4** Show what is installed | Versions, networks and which ones are in use, and whether a newer engine build exists. |
 
-```
-build_lc0.bat
-```
-This takes 10 to 20 minutes. At the end it prints `Lc0 built: ...\lc0-src\build\lc0.exe`.
+The manager downloads its own newest version each time you open it, so new menu features arrive automatically.
 
-## 6. Networks and Stockfish
+The default settings are: style **Practical**, both ratings **2100**, Maia-3 23M, and Stockfish threads from your CPU's size. Ratings are **Lichess** ratings, which Maia uses. As a rough guide, FIDE 1800 to 2400 is about Lichess 2000 to 2500.
 
-1. **Maia-3 (the human model):**
-   ```
-   mkdir lc0\nets
-   .venv\Scripts\python tools\export_maia3.py maia3-23m lc0\nets\maia3-23m-fp16.onnx --fp16
-   ```
-   This downloads Maia-3 and converts it. It prints `Wrote lc0\nets\maia3-23m-fp16.onnx`.
-2. **Lc0's main network:** download a network from https://lczero.org/play/networks/bestnets/, for example a BT4 network. Alternatively, the `.pb.gz` file that comes inside the Lc0 v0.32.1 Windows download works. Save it in `lc0\nets\`.
-3. **Stockfish:** download Stockfish for Windows (AVX2 version) from https://stockfishchess.org/download/. Save `stockfish.exe` as `C:\chess\chessengine1\lc0\stockfish.exe`.
+## 4. Use it in a chess GUI
 
-## 7. Settings file
+Start with **Nibbler** (the desktop shortcut). It shows the engine's per-move statistics, which is where tuning happens. The first time, choose **Engine → Choose engine...** and select `C:\chess\engine\engine\lc0.exe`. En Croissant (https://encroissant.org) also works, but it hides the engine's extra information lines.
 
-Create a text file `C:\chess\chessengine1\lc0-src\build\lc0.config` (Notepad works; choose "All files" when saving). Put in it:
-```
---weights=C:\chess\chessengine1\lc0\nets\YOUR-MAIN-NETWORK.pb.gz
---opponent-model-weights=C:\chess\chessengine1\lc0\nets\maia3-23m-fp16.onnx
---opponent-stockfish-path=C:\chess\chessengine1\lc0\stockfish.exe
---opponent-model-rating=2100
---opponent-model-own-rating=2100
---style=Practical
---opponent-deep-tactics-threads=6
-```
-Replace `YOUR-MAIN-NETWORK.pb.gz` with the network file's name. Ratings are **Lichess** ratings, which Maia uses. As a rough guide, FIDE 1800 to 2400 is about Lichess 2000 to 2500.
-
-## 8. Use it in a chess GUI
-
-Start with **Nibbler** (https://github.com/rooklift/nibbler/releases). It shows the engine's per-move statistics, which is where tuning happens. En Croissant (https://encroissant.org) also works, but it hides the engine's extra information lines. In the GUI, add an engine and choose `C:\chess\chessengine1\lc0-src\build\lc0.exe`.
-
-The settings you will change most, in the engine's options:
+The settings you will change most, in the manager (menu 2) or in the GUI's engine options:
 
 | Option | What it does |
 |---|---|
@@ -90,4 +55,19 @@ The settings you will change most, in the engine's options:
 | **SoundnessMaxLoss** | with Style = Custom: the most centipawns it may give up against Stockfish's best move |
 | **PlayerEase** | with Style = Custom: 0 = assume you play perfectly, 1 = assume you play like Maia at your rating |
 
-The engine's scores are **expected results against the modeled human**, not Stockfish evaluations, so they look higher than usual. At the start of each search, a line `Soundness floor: ...` shows which moves Stockfish ruled out.
+Options set in the GUI override `lc0.config` while the GUI runs. The engine's scores are **expected results against the modeled human**, not Stockfish evaluations, so they look higher than usual. At the start of each search, a line `Soundness floor: ...` shows which moves Stockfish ruled out.
+
+## How the engine gets built
+
+Every change to the `main` branch makes GitHub build a new engine (the "Windows engine" workflow in `.github/workflows/windows-release.yml`) and publish it as a release named `build-N`, with:
+- `lc0-human-windows-x64.zip`: `lc0.exe`, built with CUDA 13 and ONNX Runtime, with the ONNX Runtime and Visual C++ DLLs;
+- `cuda-runtime-windows-x64.zip`: NVIDIA's CUDA and cuDNN DLLs;
+- `maia3-5m-fp16.onnx`, `maia3-23m-fp16.onnx`, `maia3-79m-fp16.onnx`: the Maia-3 models, converted from the latest Maia-3 code (`tools/export_maia3.py`);
+- `manifest.json`: version labels and checksums the manager compares;
+- `setup-engine.ps1` and `Install-or-Update-Engine.bat`: the manager.
+
+The list of Lc0 networks the manager offers is in `windows/downloads.json`. Only the newest three builds are kept.
+
+### Building it yourself (optional, for developers)
+
+`build_lc0.bat` still builds the engine on your own PC. It needs Visual Studio 2022 Build Tools ("Desktop development with C++"), the CUDA Toolkit 13, Python with `pip install meson ninja`, and ONNX Runtime 1.31 (GPU, CUDA 13) unpacked at `lc0\onnxruntime-win-x64-gpu_cuda13-1.31.0`. See the comments at the top of `build_lc0.bat`.

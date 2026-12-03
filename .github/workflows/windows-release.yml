@@ -1,0 +1,349 @@
+# Builds the Windows engine (lc0.exe with the CUDA backend and Maia-3 support
+# through ONNX Runtime), packages the NVIDIA runtime it needs, exports the
+# Maia-3 networks to ONNX, and, on main, publishes all of it as a GitHub
+# release. windows/setup-engine.ps1 installs and upgrades from that release.
+#
+# Pull requests only build and check; pushes to main and manual runs also
+# publish a release.
+
+name: Windows engine
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # ONNX Runtime with its CUDA 13 execution provider. The engine is compiled
+  # against this exact version and ships its DLLs.
+  ORT_VERSION: "1.31.0"
+  # The CUDA toolkit the engine is compiled with. Its runtime DLLs ship in
+  # cuda-runtime-windows-x64.zip. CUDA 13 needs NVIDIA driver 580 or newer.
+  CUDA_VERSION: "13.0.2"
+  # cuDNN 9 for CUDA 13 (ONNX Runtime's CUDA provider needs it), from PyPI.
+  CUDNN_PACKAGE: "nvidia-cudnn-cu13"
+
+jobs:
+  engine:
+    name: Build lc0.exe (Windows, CUDA + ONNX Runtime)
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install meson and ninja
+        run: python -m pip install meson ninja
+
+      - name: Install the CUDA toolkit
+        uses: Jimver/cuda-toolkit@v0.2.36
+        id: cuda
+        with:
+          cuda: ${{ env.CUDA_VERSION }}
+          method: local
+
+      - name: Load the Visual Studio C++ environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Download ONNX Runtime
+        shell: pwsh
+        run: |
+          $name = "onnxruntime-win-x64-gpu_cuda13-$env:ORT_VERSION"
+          curl.exe -L --fail --retry 3 -o ort.zip "https://github.com/microsoft/onnxruntime/releases/download/v$env:ORT_VERSION/$name.zip"
+          if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime download failed" }
+          Expand-Archive ort.zip -DestinationPath C:\ort
+          $dir = (Get-ChildItem C:\ort -Directory | Select-Object -First 1).FullName
+          Get-ChildItem "$dir\lib" | Format-Table Name, Length
+          if (-not (Test-Path "$dir\lib\onnxruntime_providers_cuda.dll")) { throw "This ONNX Runtime package has no CUDA provider" }
+          "ORT_DIR=$dir" >> $env:GITHUB_ENV
+
+      - name: Configure
+        shell: pwsh
+        env:
+          CC: cl
+          CXX: cl
+          CC_LD: link
+          CXX_LD: link
+        run: |
+          Write-Host "CUDA at $env:CUDA_PATH"
+          & "$env:CUDA_PATH\bin\nvcc.exe" --version
+          cd lc0-src
+          # No -Dcc_cuda and no native arch: nvcc builds for every major GPU
+          # generation CUDA 13 supports (Turing, RTX 20xx, and newer).
+          meson setup build --backend ninja --buildtype release `
+            -Ddefault_library=static `
+            -Dplain_cuda=true -Dnative_cuda=false -Dcudnn=false `
+            -Ddx=false -Dopencl=false -Dblas=false -Dgtest=false `
+            "-Dcudnn_include=$env:CUDA_PATH\include" "-Dcudnn_libdirs=$env:CUDA_PATH\lib\x64" `
+            -Donnx=true "-Donnx_libdir=$env:ORT_DIR\lib" "-Donnx_include=$env:ORT_DIR\include"
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build\meson-logs\meson-log.txt -Tail 200
+            throw "meson setup failed"
+          }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          meson compile -C lc0-src/build
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+
+      - name: Package the engine and the NVIDIA runtime
+        shell: pwsh
+        run: |
+          $engine = "dist\engine"
+          $runtime = "dist\runtime"
+          New-Item -ItemType Directory -Force $engine, $runtime, "$engine\licenses" | Out-Null
+
+          # The engine, ONNX Runtime and the Visual C++ runtime (app-local, so
+          # the PC needs no separate Visual C++ install)
+          Copy-Item lc0-src\build\lc0.exe $engine
+          Copy-Item "$env:ORT_DIR\lib\onnxruntime*.dll" $engine
+          $crt = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
+          Copy-Item "$($crt.FullName)\*.dll" $engine
+          Copy-Item lc0-src\COPYING "$engine\licenses\lc0-COPYING.txt"
+          Copy-Item "$env:ORT_DIR\LICENSE" "$engine\licenses\onnxruntime-LICENSE.txt"
+          if (Test-Path "$env:ORT_DIR\ThirdPartyNotices.txt") { Copy-Item "$env:ORT_DIR\ThirdPartyNotices.txt" "$engine\licenses\onnxruntime-ThirdPartyNotices.txt" }
+
+          # CUDA runtime DLLs: cudart and cuBLAS for the engine; cuBLAS, cuFFT
+          # and NVRTC for ONNX Runtime's CUDA provider and cuDNN
+          $patterns = "cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll", "cufft64_*.dll", "curand64_*.dll", "nvrtc64_*.dll", "nvrtc-builtins64_*.dll", "nvJitLink*.dll"
+          $found = Get-ChildItem "$env:CUDA_PATH\bin" -Recurse -Include $patterns
+          $found | Format-Table FullName, Length
+          $found | Copy-Item -Destination $runtime
+          foreach ($need in "cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll") {
+            if (-not (Get-ChildItem $runtime -Filter $need)) { throw "Missing $need in the CUDA toolkit" }
+          }
+
+          # cuDNN 9 from NVIDIA's PyPI wheel
+          python -m pip download $env:CUDNN_PACKAGE --no-deps --only-binary=:all: --platform win_amd64 -d wheels
+          $wheel = Get-ChildItem wheels -Filter "*.whl" | Select-Object -First 1
+          $cudnnVersion = ($wheel.Name -split "-")[1]
+          Copy-Item $wheel.FullName cudnn.zip
+          Expand-Archive cudnn.zip -DestinationPath cudnn
+          Get-ChildItem cudnn -Recurse -Filter "cudnn*.dll" | Copy-Item -Destination $runtime
+          if (-not (Test-Path "$runtime\cudnn64_9.dll")) { throw "cuDNN DLLs not found in $($wheel.Name)" }
+
+          # Smoke test: the engine starts and has this project's options
+          $test = "dist\smoke"
+          New-Item -ItemType Directory -Force $test | Out-Null
+          Copy-Item "$engine\*" $test -Recurse
+          Copy-Item "$runtime\*" $test
+          $help = & "$test\lc0.exe" --help 2>&1 | Out-String
+          Write-Host $help
+          if ($help -notmatch "opponent-model-weights") { throw "lc0.exe did not start, or lacks the opponent model options (exit code $LASTEXITCODE)" }
+          if ($help -notmatch "onnx") { Write-Warning "The help text does not mention ONNX" }
+
+          # Version labels the setup script compares to decide what to upgrade
+          $runtimeId = "cuda-$env:CUDA_VERSION+cudnn-$cudnnVersion"
+          Set-Content dist\runtime-id.txt $runtimeId -NoNewline
+          Write-Host "Runtime: $runtimeId"
+
+          7z a -tzip -mx=7 dist\lc0-human-windows-x64.zip ".\$engine\*" | Out-Null
+          7z a -tzip -mx=7 dist\cuda-runtime-windows-x64.zip ".\$runtime\*" | Out-Null
+          Get-ChildItem dist -File | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine
+          path: |
+            dist/lc0-human-windows-x64.zip
+            dist/cuda-runtime-windows-x64.zip
+            dist/runtime-id.txt
+          retention-days: 7
+          compression-level: 0
+
+  script:
+    name: Check the setup script (Windows PowerShell 5.1)
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse and test
+        shell: powershell
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\windows\setup-engine.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors | Format-List; throw "setup-engine.ps1 has syntax errors" }
+          python -c "import json; json.load(open('windows/downloads.json'))"
+          # Load the script's functions without running its menu, then test
+          # the lc0.config helpers on a scratch install folder.
+          $source = Get-Content windows\setup-engine.ps1 -Raw
+          $functions = $source.Substring(0, $source.IndexOf("# ================================================================ main"))
+          $InstallDir = "$env:RUNNER_TEMP\engine-test"
+          $Launcher = ""
+          . ([scriptblock]::Create(($functions -replace '(?s)^.*?\nparam\(.*?\n\)\r?\n', '')))
+          New-Item -ItemType Directory -Force $EngineDir | Out-Null
+          Write-DefaultConfig "C:\nets\a.pb.gz" "C:\nets\maia.onnx"
+          Set-Setting "style" "Coach"
+          Set-Setting "player-ease" "0.5"
+          if ((Get-Setting "style") -ne "Coach") { throw "Set-Setting did not replace style" }
+          if ((Get-Setting "player-ease") -ne "0.5") { throw "Set-Setting did not add player-ease" }
+          if ((Get-Setting "weights") -ne "C:\nets\a.pb.gz") { throw "Get-Setting weights" }
+          if (@(Get-Content $ConfigPath | Where-Object { $_ -like "--style=*" }).Count -ne 1) { throw "duplicate style lines" }
+          $State["x"] = "1"; Save-State; $State.Clear(); Read-State
+          if ($State["x"] -ne "1") { throw "versions.json round trip" }
+          Get-Content $ConfigPath
+          Write-Host "Script checks passed"
+
+  maia:
+    name: Export Maia-3 to ONNX
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyTorch (CPU) and Maia-3
+        run: |
+          python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install onnx onnxruntime huggingface-hub numpy python-chess
+          MAIA3_COMMIT=$(git ls-remote https://github.com/CSSLab/maia3 HEAD | cut -f1)
+          echo "MAIA3_COMMIT=$MAIA3_COMMIT" >> "$GITHUB_ENV"
+          python -m pip install "git+https://github.com/CSSLab/maia3@$MAIA3_COMMIT"
+
+      - name: Export
+        run: |
+          mkdir -p dist
+          for model in maia3-5m maia3-23m maia3-79m; do
+            python tools/export_maia3.py "$model" "dist/$model-fp16.onnx" --fp16 --no-check
+          done
+          ls -l dist
+
+      - name: Check the exported networks
+        run: |
+          python - <<'EOF'
+          import glob
+          import numpy as np
+          import onnx
+          import onnxruntime as ort
+          for path in sorted(glob.glob("dist/*.onnx")):
+              onnx.checker.check_model(path)
+              session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+              width = session.get_inputs()[0].shape[2]
+              tokens = np.zeros((2, 64, width), np.float32)
+              elo = np.array([1900.0, 2100.0], np.float32)
+              policy, wdl = session.run(None, {"tokens": tokens, "self_elo": elo, "oppo_elo": elo})
+              assert policy.shape == (2, 4352) and wdl.shape == (2, 3), (policy.shape, wdl.shape)
+              assert np.isfinite(policy).all() and np.isfinite(wdl).all()
+              print(f"{path}: OK, input width {width}")
+          EOF
+
+      - name: Record versions
+        run: |
+          # The label changes when Maia-3's code or the exporter changes, so
+          # the setup script downloads the networks again only then.
+          EXPORTER=$(git hash-object tools/export_maia3.py | cut -c1-12)
+          echo -n "maia3@${MAIA3_COMMIT:0:12}+exporter@$EXPORTER" > dist/maia-id.txt
+          cat dist/maia-id.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maia
+          path: |
+            dist/*.onnx
+            dist/maia-id.txt
+          retention-days: 7
+          compression-level: 0
+
+  release:
+    name: Publish the release
+    needs: [engine, maia, script]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write the manifest
+        run: |
+          python3 - <<'EOF'
+          import datetime, hashlib, json, os
+          from pathlib import Path
+
+          dist = Path("dist")
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          downloads = json.loads(Path("windows/downloads.json").read_text())
+          manifest = {
+              "build": int(os.environ["GITHUB_RUN_NUMBER"]),
+              "commit": os.environ["GITHUB_SHA"],
+              "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+              "min_driver": 580,
+              "engine": {"file": "lc0-human-windows-x64.zip",
+                         "sha256": sha256(dist / "lc0-human-windows-x64.zip")},
+              "runtime": {"file": "cuda-runtime-windows-x64.zip",
+                          "id": (dist / "runtime-id.txt").read_text().strip(),
+                          "sha256": sha256(dist / "cuda-runtime-windows-x64.zip")},
+              "maia": [{"file": p.name, "id": (dist / "maia-id.txt").read_text().strip(),
+                        "sha256": sha256(p)} for p in sorted(dist.glob("*.onnx"))],
+              "default_maia": "maia3-23m-fp16.onnx",
+              "lc0_nets": downloads["lc0_nets"],
+          }
+          (dist / "manifest.json").write_text(json.dumps(manifest, indent=2))
+          print(json.dumps(manifest, indent=2))
+          EOF
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${GITHUB_RUN_NUMBER}"
+          SHORT=${GITHUB_SHA:0:7}
+          RUNTIME=$(cat dist/runtime-id.txt)
+          MAIA=$(cat dist/maia-id.txt)
+          cat > notes.md <<EOF
+          Windows engine build ${GITHUB_RUN_NUMBER} from commit ${SHORT}.
+
+          **To install or update:** download \`Install-or-Update-Engine.bat\` below and double-click it. See [SETUP_WINDOWS.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/SETUP_WINDOWS.md).
+
+          - Engine: lc0.exe with CUDA ${CUDA_VERSION} and ONNX Runtime ${ORT_VERSION}
+          - NVIDIA runtime: ${RUNTIME} (needs NVIDIA driver 580 or newer)
+          - Maia-3 networks: ${MAIA}
+          EOF
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Engine build ${GITHUB_RUN_NUMBER} (${SHORT})" \
+            --notes-file notes.md --latest \
+            dist/manifest.json \
+            dist/lc0-human-windows-x64.zip \
+            dist/cuda-runtime-windows-x64.zip \
+            dist/*.onnx \
+            windows/setup-engine.ps1 \
+            windows/Install-or-Update-Engine.bat
+
+      - name: Remove old builds (keep the newest 3)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+          while read -r tag; do
+            echo "Deleting $tag"
+            gh release delete "$tag" --yes --cleanup-tag
+          done
