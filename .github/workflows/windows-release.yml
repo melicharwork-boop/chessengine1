@@ -39,6 +39,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download ONNX Runtime
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Look the package up through the API. Prefer ORT_VERSION; if that
+          # release doesn't exist, take the newest release that has a Windows
+          # CUDA 13 package (the C/C++ API is backward compatible).
+          $pattern = "^onnxruntime-win-x64-gpu_cuda13-.*\.zip$"
+          $releases = gh api "repos/microsoft/onnxruntime/releases?per_page=30" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "Could not list ONNX Runtime releases" }
+          foreach ($r in $releases) {
+            $names = ($r.assets | Where-Object { $_.name -match "win-x64" } | ForEach-Object { $_.name }) -join ", "
+            Write-Host "$($r.tag_name) (prerelease: $($r.prerelease)): $names"
+          }
+          $candidates = $releases | Where-Object { -not $_.prerelease -and -not $_.draft -and ($_.assets | Where-Object { $_.name -match $pattern }) }
+          $chosen = $candidates | Where-Object { $_.tag_name -eq "v$env:ORT_VERSION" } | Select-Object -First 1
+          if (-not $chosen) {
+            $chosen = $candidates | Select-Object -First 1
+            if (-not $chosen) { throw "No ONNX Runtime release has a Windows CUDA 13 package" }
+            Write-Host "::warning::ONNX Runtime v$env:ORT_VERSION has no Windows CUDA 13 package; using $($chosen.tag_name)"
+          }
+          $asset = $chosen.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+          "ORT_TAG=$($chosen.tag_name)" >> $env:GITHUB_ENV
+          Write-Host "Downloading $($asset.browser_download_url)"
+          curl.exe -L --fail --retry 3 -o ort.zip $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime download failed" }
+          Expand-Archive ort.zip -DestinationPath C:\ort
+          $dir = (Get-ChildItem C:\ort -Directory | Select-Object -First 1).FullName
+          Get-ChildItem "$dir\lib" | Format-Table Name, Length
+          if (-not (Test-Path "$dir\lib\onnxruntime_providers_cuda.dll")) { throw "This ONNX Runtime package has no CUDA provider" }
+          "ORT_DIR=$dir" >> $env:GITHUB_ENV
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -57,26 +90,6 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-
-      - name: Download ONNX Runtime
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Look the asset up through the API instead of guessing its URL
-          $release = gh api "repos/microsoft/onnxruntime/releases/tags/v$env:ORT_VERSION" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime release v$env:ORT_VERSION not found" }
-          $release.assets | ForEach-Object { Write-Host $_.name }
-          $asset = $release.assets | Where-Object { $_.name -match "^onnxruntime-win-x64-gpu_cuda13-.*\.zip$" } | Select-Object -First 1
-          if (-not $asset) { throw "No Windows CUDA 13 package in ONNX Runtime v$env:ORT_VERSION" }
-          Write-Host "Downloading $($asset.browser_download_url)"
-          curl.exe -L --fail --retry 3 -o ort.zip $asset.browser_download_url
-          if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime download failed" }
-          Expand-Archive ort.zip -DestinationPath C:\ort
-          $dir = (Get-ChildItem C:\ort -Directory | Select-Object -First 1).FullName
-          Get-ChildItem "$dir\lib" | Format-Table Name, Length
-          if (-not (Test-Path "$dir\lib\onnxruntime_providers_cuda.dll")) { throw "This ONNX Runtime package has no CUDA provider" }
-          "ORT_DIR=$dir" >> $env:GITHUB_ENV
 
       - name: Configure
         shell: pwsh
