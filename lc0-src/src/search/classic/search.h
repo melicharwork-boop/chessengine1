@@ -277,6 +277,18 @@ class Search {
   // move is always kept. Runs only with an opponent model, a Stockfish path,
   // and no searchmoves or tablebase filter.
   void ApplySoundnessFloor();
+  // Human-centered engine: ExplainMoves. Stockfish's scores of the root moves
+  // from ApplySoundnessFloor, in centipawns for the side to move; empty when
+  // Stockfish did not score them.
+  std::vector<std::pair<Move, int>> stockfish_scores_;
+  // The player model's probabilities for the root moves: the chance that a
+  // human of OpponentModelOwnRating plays each. Asked on the first
+  // explanation; empty without a player model.
+  std::vector<std::pair<Move, float>> root_player_p_ GUARDED_BY(nodes_mutex_);
+  bool root_player_p_asked_ GUARDED_BY(nodes_mutex_) = false;
+  int64_t last_explanation_time_ GUARDED_BY(nodes_mutex_) = -1000000;
+  // Sends the 'info string HCE' lines that ExplainMoves describes.
+  void SendExplanation() REQUIRES(nodes_mutex_);
   // The best root move by sequential halving, if it has ranked the moves yet.
   std::optional<Move> RootHalvingBest() const REQUIRES(nodes_mutex_);
   // What sequential halving ranks root moves by: the value, plus the bonus

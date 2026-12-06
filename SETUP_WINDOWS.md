@@ -22,9 +22,10 @@ The first install downloads about 2 GB, so it can take a while. It puts everythi
 | `engine\` | `lc0.exe` (the engine), the NVIDIA CUDA and cuDNN files it needs, and `lc0.config` (its settings) |
 | `nets\` | Maia-3 (the human move model, `maia3-23m-fp16.onnx`) and the Lc0 main network (BT4) |
 | `stockfish\` | the latest Stockfish, which the engine uses for its soundness check |
+| `gui\` | the **Human Chess GUI** (Nibbler with the engine's explanations) |
 | `nibbler\` | the Nibbler chess GUI |
 
-It also puts two shortcuts on your desktop: **Nibbler** and **Chess engine manager**. The manager shortcut opens the same menu again. You can delete the downloaded `.bat` file afterwards.
+It also puts shortcuts on your desktop: **Human Chess GUI**, **Nibbler** and **Chess engine manager**. The Human Chess GUI is also in the Start menu. The manager shortcut opens the same menu again. You can delete the downloaded `.bat` file afterwards.
 
 To install somewhere else, drag a folder onto the `.bat` file, or run `Install-or-Update-Engine.bat D:\chess\engine` in Command Prompt.
 
@@ -36,6 +37,7 @@ To install somewhere else, drag a folder onto the `.bat` file, or run `Install-o
 | **2** Change the engine's settings | Style, the two ratings, soundness, player ease, which networks the engine uses, and Stockfish threads. **9** opens the settings file in Notepad for every other option; **R** resets to the defaults. |
 | **3** Download more networks | Other Maia-3 sizes (5M is faster, 79M is slightly more accurate and 2.4 times slower) and other Lc0 networks, from the strongest (BT4) to the fastest (T1 256x10). After a download it asks whether the engine should use it. **D** deletes one you no longer need. |
 | **4** Show what is installed | Versions, networks and which ones are in use, and whether a newer engine build exists. |
+| **5** Install or update the Human Chess GUI only | Downloads the newest Human Chess GUI and adds its desktop and Start menu shortcuts. Menu 1 does this too. |
 
 **Downloading the NVIDIA runtime yourself.** It is the one big file (about 1.2 GB). When the manager gets to it, press **M** instead of **D**: it shows the link (and copies it to the clipboard) so you can use a download manager. Save `cuda-runtime-windows-x64.zip`, without renaming it, in your Downloads folder or in `C:\chess\engine\downloads`, and press a key. The manager checks the file and installs it. Interrupted downloads in the manager itself also resume where they stopped.
 
@@ -45,7 +47,14 @@ The default settings are: style **Practical**, both ratings **2100**, Maia-3 23M
 
 ## 4. Use it in a chess GUI
 
-Start with **Nibbler** (the desktop shortcut). It shows the engine's per-move statistics, which is where tuning happens. The first time, choose **Engine → Choose engine...** and select `C:\chess\engine\engine\lc0.exe`. En Croissant (https://encroissant.org) also works, but it hides the engine's extra information lines.
+Start with the **Human Chess GUI** (desktop or Start menu). It finds the engine by itself and starts analysing at once. The **Human view** panel on the right shows several things:
+- the engine's pick next to Stockfish's best move and the Lc0 network's favourite;
+- which goal decided the move (Trap, Ease, ...) and the numbers behind it;
+- a table with each move's Stockfish evaluation, the Maia chances for you and for your opponent, and the ease score.
+
+The **Engine settings** button there changes the style, ratings and soundness floor. Load games with **File → Open PGN** or paste a FEN into the box under the board. See [gui/README.md](gui/README.md) for what each column means.
+
+**Nibbler** also works. The first time, choose **Engine → Choose engine...** and select `C:\chess\engine\engine\lc0.exe`. En Croissant (https://encroissant.org) also works, but it hides the engine's extra information lines.
 
 The settings you will change most, in the manager (menu 2) or in the GUI's engine options:
 

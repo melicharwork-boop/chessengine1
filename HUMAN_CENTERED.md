@@ -61,6 +61,41 @@ The two differ when a move's probability changes after visits were spent on it. 
 
 It stays off until the test harness (step 3) shows it helps.
 
+## 5. Explaining the choice: ExplainMoves (done)
+
+**ExplainMoves** (default off; the Human Chess GUI in `gui/` turns it on). About once a second, and before `bestmove`, the engine reports what went into its choice. For every root move, it sends one `info string HCE move {...}` line in JSON. Then it sends one `info string HCE pick {...}` line.
+
+The fields of a move line:
+
+| Field | Meaning |
+|---|---|
+| `m`, `n`, `p` | the move, its visits, and the Lc0 policy prior |
+| `q` | this engine's value: expected result against the modeled opponent, from -1 to 1 |
+| `v` | the Lc0 network's own value after the move, before any human modeling |
+| `qb` | the value if the opponent finds its best reply |
+| `sf`, `drop` | Stockfish's score in centipawns, and whether the soundness floor removed the move |
+| `own` | the player model's chance that a human of `OpponentModelOwnRating` plays the move |
+| `err`, `blun` | the opponent model's chance of a reply that loses at least 0.2 or 0.6 Q (10 or 30 points of winning chances, as Lichess counts mistakes and blunders) against the opponent's best reply |
+| `cov` | the probability share of replies searched so far, which `err` and `blun` are based on |
+| `gain` | the average Q the opponent gives up |
+| `ease` | over the three likeliest replies, the player model's probability on moves within 0.1 Q of this engine's most searched move there |
+| `rep` | the four likeliest replies, each with its probability and the Q it gives up |
+
+The pick line has these fields:
+- `m`: the engine's move.
+- `sf`: Stockfish's best move.
+- `lc0`: the move with the best network value.
+- `obj`: what decided it:
+  - `stockfish`: the same move as Stockfish's best.
+  - `trap`: the opponent's mistake chance is at least 3 points higher than after Stockfish's move.
+  - `ease`: ease is at least 3 points higher.
+  - `natural`: a human finds it at least 5 points more often.
+  - `expected`: otherwise, the better expected result.
+- `why`: a sentence that explains it.
+- `style`, `ease_w`, `maxloss`: the settings in force.
+
+For these numbers the engine also loads the player model when PlayerEase is 0, and has Stockfish score the root moves when the soundness floor is off. The player model is asked once for the root, and each report for the positions after the likely replies to the eight most searched moves. Both are cached.
+
 ## Building
 
 See [README.md](README.md). Upstream Lc0's meson `subprojects/` folder was missing from the fork and has been restored from Lc0 v0.32.1, so a fresh clone builds.

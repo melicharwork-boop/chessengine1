@@ -432,6 +432,12 @@ void Search::MaybeOutputInfo() {
       uci_responder_->OutputThinkingInfo(&info);
     }
   }
+  // Human-centered engine: see SendExplanation.
+  constexpr int64_t kExplanationIntervalMs = 1000;
+  if (!bestmove_is_sent_ && params_.GetExplainMoves() &&
+      GetTimeSinceStart() - last_explanation_time_ >= kExplanationIntervalMs) {
+    SendExplanation();
+  }
 }
 
 int64_t Search::GetTimeSinceStart() const {
@@ -599,6 +605,359 @@ std::vector<std::string> Search::GetVerboseStats(const Node* node) const {
   print_tail(&oss, node);
   infos.emplace_back(oss.str());
   return infos;
+}
+
+namespace {
+// Appends `value` to a JSON object being built in `oss`, or null.
+void JsonNumber(std::ostringstream* oss, const char* key,
+                std::optional<double> value, int precision) {
+  *oss << ",\"" << key << "\":";
+  if (!value || !std::isfinite(*value)) {
+    *oss << "null";
+  } else {
+    *oss << std::fixed << std::setprecision(precision) << *value;
+  }
+}
+// A JSON string; the texts here hold no quotes or backslashes but moves.
+std::string JsonString(const std::string& text) {
+  std::string out = "\"";
+  for (char c : text) {
+    if (c == '"' || c == '\\') out += '\\';
+    out += c;
+  }
+  return out + "\"";
+}
+}  // namespace
+
+// Human-centered engine: ExplainMoves. For each root move, what went into its
+// choice, as JSON in 'info string HCE move' lines, then the engine's pick and
+// why in an 'info string HCE pick' line. Values are from the side to move at
+// the root, Q from -1 (loss) to 1 (win); probabilities from 0 to 1.
+void Search::SendExplanation() {
+  if (!params_.GetExplainMoves() || !root_node_->HasChildren()) return;
+  last_explanation_time_ = GetTimeSinceStart();
+  const bool black_to_move = played_history_.IsBlackToMove();
+  const float draw_root = GetDrawScore(false);
+  const float draw_odd = GetDrawScore(true);
+  // A reply that loses this much Q (2 x the expected score) for the opponent
+  // against its best reply is a mistake, and a blunder, as Lichess counts
+  // them: 10 and 30 percentage points of winning chances.
+  constexpr float kMistakeQ = 0.2f;
+  constexpr float kBlunderQ = 0.6f;
+  // A move this close to the best move's Q counts as a good move for ease.
+  constexpr float kGoodMoveQ = 0.1f;
+  constexpr size_t kMaxRepliesShown = 4;
+  constexpr size_t kEaseReplies = 3;
+  constexpr size_t kEaseMoves = 8;
+
+  // The player model, at the root once and at the positions after the likely
+  // replies to the most searched root moves, for ease.
+  struct EaseQuery {
+    size_t row;
+    float weight;  // The reply's probability.
+    const Node* node;  // Where this engine is to move.
+    PositionHistory history;
+    MoveList moves;
+  };
+  std::vector<EaseQuery> ease_queries;
+
+  struct Reply {
+    Move move;
+    float p;
+    std::optional<float> loss;  // Q the opponent loses against its best.
+  };
+  struct Row {
+    Move move;
+    uint32_t n = 0;
+    float policy = 0;
+    std::optional<float> q, v, best_reply_q, own, err, blunder, coverage,
+        gain, ease;
+    std::optional<int> sf;
+    bool dropped = false;
+    std::vector<Reply> replies;
+  };
+  std::vector<Row> rows;
+  const float fpu = GetFpu(params_, root_node_, true, draw_root);
+
+  for (const auto& edge : root_node_->Edges()) {
+    Row row;
+    row.move = edge.GetMove();
+    row.n = edge.GetN();
+    row.policy = edge.GetP();
+    if (row.n > 0) row.q = edge.GetQ(fpu, draw_root);
+    for (const auto& [move, score] : stockfish_scores_) {
+      if (move == row.move) row.sf = score;
+    }
+    if (!root_move_filter_.empty() &&
+        std::find(root_move_filter_.begin(), root_move_filter_.end(),
+                  row.move) == root_move_filter_.end()) {
+      row.dropped = true;
+    }
+    const Node* child = edge.node();
+    if (child && child->IsTerminal()) {
+      row.v = child->GetQ(draw_root);
+    } else if (child && child->GetN() > 0) {
+      auto history = GetPositionHistoryAtNode(child);
+      std::optional<EvalResult> nneval = backend_->GetCachedEvaluation(
+          EvalPosition{history.GetPositions(), {}, EngineToMove(history)});
+      if (nneval) row.v = -nneval->q;
+    }
+    if (child && child->HasChildren() && !child->IsTerminal()) {
+      // The opponent's replies, valued from the opponent's side.
+      float best = -2.0f;
+      const uint32_t min_n = std::max<uint32_t>(2, child->GetN() / 100);
+      for (const auto& reply : child->Edges()) {
+        if (reply.GetN() >= min_n) {
+          best = std::max(best, reply.GetQ(0.0f, draw_odd));
+        }
+      }
+      if (best <= -2.0f) {
+        for (const auto& reply : child->Edges()) {
+          if (reply.GetN() > 0) best = std::max(best, reply.GetQ(0.0f, draw_odd));
+        }
+      }
+      std::vector<Reply> replies;
+      float err = 0, blunder = 0, coverage = 0, gain = 0;
+      for (const auto& reply : child->Edges()) {
+        Reply r{reply.GetMove(), reply.GetP(), std::nullopt};
+        if (reply.GetN() > 0 && best > -2.0f) {
+          const float loss = std::max(0.0f, best - reply.GetQ(0.0f, draw_odd));
+          r.loss = loss;
+          coverage += r.p;
+          gain += r.p * loss;
+          if (loss >= kMistakeQ) err += r.p;
+          if (loss >= kBlunderQ) blunder += r.p;
+        }
+        replies.push_back(r);
+      }
+      if (best > -2.0f) {
+        row.best_reply_q = -best;
+        row.err = err;
+        row.blunder = blunder;
+        row.coverage = coverage;
+        if (coverage > 0) row.gain = gain / coverage;
+      }
+      std::stable_sort(replies.begin(), replies.end(),
+                       [](const Reply& a, const Reply& b) { return a.p > b.p; });
+      // The likely replies after the most searched moves, for ease.
+      if (player_backend_ && row.n > 0) {
+        size_t taken = 0;
+        for (const auto& reply : replies) {
+          if (taken >= kEaseReplies) break;
+          for (const auto& reply_edge : child->Edges()) {
+            if (!(reply_edge.GetMove() == reply.move)) continue;
+            const Node* ours = reply_edge.node();
+            if (!ours || !ours->HasChildren() || ours->IsTerminal() ||
+                ours->GetN() < 3) {
+              break;
+            }
+            EaseQuery query{rows.size(), reply.p, ours,
+                            GetPositionHistoryAtNode(ours), {}};
+            // In the order the board generates them, as the cached results
+            // the search stored are in that order, whatever order is asked.
+            query.moves = query.history.Last().GetBoard().GenerateLegalMoves();
+            ease_queries.push_back(std::move(query));
+            ++taken;
+            break;
+          }
+        }
+      }
+      if (replies.size() > kMaxRepliesShown) replies.resize(kMaxRepliesShown);
+      row.replies = std::move(replies);
+    }
+    rows.push_back(std::move(row));
+  }
+
+  // Ease queries only for the most searched moves.
+  {
+    std::vector<uint32_t> visits;
+    for (const auto& row : rows) visits.push_back(row.n);
+    std::sort(visits.rbegin(), visits.rend());
+    const uint32_t cutoff =
+        visits.size() > kEaseMoves ? visits[kEaseMoves - 1] : 0;
+    std::erase_if(ease_queries, [&](const EaseQuery& q) {
+      return rows[q.row].n < std::max<uint32_t>(cutoff, 1);
+    });
+  }
+
+  if (player_backend_) {
+    std::vector<EvalPosition> positions;
+    MoveList root_moves;
+    const bool ask_root = !root_player_p_asked_;
+    if (ask_root) {
+      root_moves = played_history_.Last().GetBoard().GenerateLegalMoves();
+      positions.push_back(
+          EvalPosition{played_history_.GetPositions(), root_moves});
+    }
+    for (const auto& query : ease_queries) {
+      positions.push_back(
+          EvalPosition{query.history.GetPositions(), query.moves});
+    }
+    std::vector<EvalResult> results;
+    if (!positions.empty()) {
+      try {
+        results = player_backend_->EvaluateBatch(positions);
+      } catch (const std::exception& e) {
+        LOGFILE << "ExplainMoves: player model failed: " << e.what();
+      }
+    }
+    if (results.size() == positions.size()) {
+      size_t i = 0;
+      if (ask_root) {
+        root_player_p_asked_ = true;
+        const auto& p = results[i++].p;
+        for (size_t k = 0; k < root_moves.size() && k < p.size(); ++k) {
+          root_player_p_.emplace_back(root_moves[k], p[k]);
+        }
+      }
+      std::vector<float> ease_sum(rows.size(), 0.0f);
+      std::vector<float> ease_weight(rows.size(), 0.0f);
+      for (const auto& query : ease_queries) {
+        const auto& p = results[i++].p;
+        // The yardstick is the move this engine's search likes most there
+        // (most visits): a move searched a little can look better by chance.
+        float best = -2.0f;
+        uint32_t most = 0;
+        for (const auto& e : query.node->Edges()) {
+          if (e.GetN() > most) {
+            most = e.GetN();
+            best = e.GetQ(0.0f, draw_root);
+          }
+        }
+        if (most == 0) continue;
+        float good = 0.0f;
+        for (const auto& e : query.node->Edges()) {
+          if (e.GetN() == 0 || best - e.GetQ(0.0f, draw_root) >= kGoodMoveQ) {
+            continue;
+          }
+          for (size_t k = 0; k < query.moves.size() && k < p.size(); ++k) {
+            if (query.moves[k] == e.GetMove()) good += p[k];
+          }
+        }
+        ease_sum[query.row] += query.weight * good;
+        ease_weight[query.row] += query.weight;
+      }
+      for (size_t r = 0; r < rows.size(); ++r) {
+        if (ease_weight[r] > 0) rows[r].ease = ease_sum[r] / ease_weight[r];
+      }
+    }
+  }
+  for (auto& row : rows) {
+    for (const auto& [move, p] : root_player_p_) {
+      if (move == row.move) row.own = p;
+    }
+  }
+
+  auto name = [&](Move move, bool flip) {
+    if (flip) move.Flip();
+    return move.ToString(true);
+  };
+  std::vector<ThinkingInfo> infos;
+  for (const auto& row : rows) {
+    std::ostringstream oss;
+    oss << "HCE move {\"m\":" << JsonString(name(row.move, black_to_move))
+        << ",\"n\":" << row.n;
+    JsonNumber(&oss, "p", row.policy, 4);
+    JsonNumber(&oss, "q", row.q, 4);
+    JsonNumber(&oss, "v", row.v, 4);
+    JsonNumber(&oss, "qb", row.best_reply_q, 4);
+    JsonNumber(&oss, "sf", row.sf ? std::optional<double>(*row.sf) : std::nullopt, 0);
+    oss << ",\"drop\":" << (row.dropped ? "true" : "false");
+    JsonNumber(&oss, "own", row.own, 4);
+    JsonNumber(&oss, "err", row.err, 4);
+    JsonNumber(&oss, "blun", row.blunder, 4);
+    JsonNumber(&oss, "cov", row.coverage, 4);
+    JsonNumber(&oss, "gain", row.gain, 4);
+    JsonNumber(&oss, "ease", row.ease, 4);
+    oss << ",\"rep\":[";
+    for (size_t i = 0; i < row.replies.size(); ++i) {
+      const auto& r = row.replies[i];
+      oss << (i ? "," : "") << "{\"m\":"
+          << JsonString(name(r.move, !black_to_move));
+      JsonNumber(&oss, "p", r.p, 4);
+      JsonNumber(&oss, "loss", r.loss, 4);
+      oss << "}";
+    }
+    oss << "]}";
+    ThinkingInfo info;
+    info.comment = oss.str();
+    infos.push_back(std::move(info));
+  }
+
+  // The pick, against Stockfish's best and the main network's favorite.
+  const EdgeAndNode best_edge = GetBestChildNoTemperature(root_node_, 0);
+  const Row* pick = nullptr;
+  const Row* sf_best = nullptr;
+  const Row* lc0_best = nullptr;
+  for (const auto& row : rows) {
+    if (best_edge && row.move == best_edge.GetMove()) pick = &row;
+    if (row.sf && (!sf_best || *row.sf > *sf_best->sf)) sf_best = &row;
+    if (row.v && row.n > 0 && (!lc0_best || *row.v > *lc0_best->v)) {
+      lc0_best = &row;
+    }
+  }
+  if (pick) {
+    std::string objective = "expected";
+    std::ostringstream why;
+    auto pct = [](float x) { return static_cast<int>(std::lround(x * 100)); };
+    if (sf_best && sf_best == pick) {
+      objective = "stockfish";
+      why << "Same as Stockfish's best move.";
+    } else if (sf_best) {
+      const float d_err =
+          pick->err && sf_best->err ? *pick->err - *sf_best->err : 0.0f;
+      const float d_ease =
+          pick->ease && sf_best->ease ? *pick->ease - *sf_best->ease : 0.0f;
+      const float d_own =
+          pick->own && sf_best->own ? *pick->own - *sf_best->own : 0.0f;
+      why << "Chosen over Stockfish's best "
+          << name(sf_best->move, black_to_move);
+      if (pick->sf) why << " (costs " << (*sf_best->sf - *pick->sf) << " cp)";
+      why << ": ";
+      if (d_err >= 0.03f && d_err >= d_ease) {
+        objective = "trap";
+        why << "opponent's chance of a mistake " << pct(*pick->err) << "% vs "
+            << pct(*sf_best->err) << "%.";
+      } else if (d_ease >= 0.03f) {
+        objective = "ease";
+        why << "your chance of finding good moves next " << pct(*pick->ease)
+            << "% vs " << pct(*sf_best->ease) << "%.";
+      } else if (d_own >= 0.05f) {
+        objective = "natural";
+        why << "a human finds it more easily (" << pct(*pick->own) << "% vs "
+            << pct(*sf_best->own) << "%).";
+      } else if (pick->q && sf_best->q) {
+        why << "better expected result against the modeled opponent ("
+            << pct((*pick->q + 1) / 2) << "% vs " << pct((*sf_best->q + 1) / 2)
+            << "%).";
+      } else {
+        why << "Stockfish's move was searched too little to compare.";
+      }
+    } else {
+      objective = "expected";
+      why << "Best expected result against the modeled opponent (no "
+             "Stockfish scores).";
+    }
+    std::ostringstream oss;
+    oss << "HCE pick {\"m\":" << JsonString(name(pick->move, black_to_move))
+        << ",\"sf\":"
+        << (sf_best ? JsonString(name(sf_best->move, black_to_move)) : "null")
+        << ",\"lc0\":"
+        << (lc0_best ? JsonString(name(lc0_best->move, black_to_move))
+                     : "null")
+        << ",\"obj\":" << JsonString(objective)
+        << ",\"why\":" << JsonString(why.str())
+        << ",\"style\":" << JsonString(params_.GetStyleName())
+        << ",\"ease_w\":" << std::fixed << std::setprecision(2)
+        << params_.GetPlayerEase()
+        << ",\"maxloss\":" << params_.GetSoundnessMaxLoss()
+        << ",\"player\":" << (player_backend_ ? "true" : "false")
+        << ",\"nodes\":" << root_node_->GetN() << "}";
+    ThinkingInfo info;
+    info.comment = oss.str();
+    infos.push_back(std::move(info));
+  }
+  uci_responder_->OutputThinkingInfo(&infos);
 }
 
 void Search::ExportTree() const REQUIRES(nodes_mutex_) {
@@ -909,6 +1268,7 @@ void Search::MaybeTriggerStop(const IterationStats& stats,
     SendUciInfo();
     EnsureBestMoveKnown();
     SendMovesStats();
+    SendExplanation();
     if (opponent_backend_ && params_.GetOpponentDeepTactics() > 0.0f) {
       const int done = deep_done_.load(std::memory_order_relaxed);
       std::size_t waiting;
@@ -1380,8 +1740,11 @@ void Search::StartThreads(size_t how_many) {
 void Search::ApplySoundnessFloor() {
   const int max_loss = params_.GetSoundnessMaxLoss();
   const int min_eval = params_.GetSoundnessMinEval();
-  // Both at their limits: no floor.
-  if (max_loss >= kSoundnessNoLimit && min_eval <= -kSoundnessNoLimit) return;
+  // Both at their limits: no floor. ExplainMoves still wants the scores.
+  const bool floor_on =
+      max_loss < kSoundnessNoLimit || min_eval > -kSoundnessNoLimit;
+  const bool explain = params_.GetExplainMoves();
+  if (!floor_on && !explain) return;
   const std::string path = params_.GetOpponentStockfishPath();
   auto say = [this](const std::string& text) {
     std::vector<ThinkingInfo> info(1);
@@ -1389,7 +1752,9 @@ void Search::ApplySoundnessFloor() {
     uci_responder_->OutputThinkingInfo(&info);
   };
   if (path.empty()) {
-    say("Soundness floor off: set OpponentStockfishPath to use it.");
+    if (floor_on) {
+      say("Soundness floor off: set OpponentStockfishPath to use it.");
+    }
     return;
   }
   const Position& position = played_history_.Last();
@@ -1416,6 +1781,10 @@ void Search::ApplySoundnessFloor() {
   }
   UciEngine::Release(path, std::move(stockfish));
   const int best = *std::max_element(scores->begin(), scores->end());
+  for (size_t i = 0; i < legal.size(); ++i) {
+    stockfish_scores_.emplace_back(legal[i], (*scores)[i]);
+  }
+  if (!floor_on) return;
   MoveList kept;
   std::ostringstream dropped;
   int dropped_count = 0;

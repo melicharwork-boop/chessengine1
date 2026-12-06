@@ -9,12 +9,14 @@ It opens a menu:
   2  Change the engine's settings (style, ratings, soundness, networks, ...)
   3  Download more networks (other Lc0 networks, other Maia-3 sizes)
   4  Show what is installed
+  5  Install or update the Human Chess GUI only
   0  Exit
 
 Install folder (by default C:\chess\engine):
   engine\        lc0.exe, its DLLs and lc0.config (the engine's settings)
   nets\          Maia-3 (the human model) and Lc0 networks
   stockfish\     stockfish.exe (the soundness check)
+  gui\           the Human Chess GUI (Nibbler with the engine's explanations)
   nibbler\       the Nibbler chess GUI
   versions.json  what is installed, so updates know what changed
 
@@ -53,6 +55,8 @@ $EngineDir = Join-Path $InstallDir "engine"
 $NetsDir = Join-Path $InstallDir "nets"
 $StockfishDir = Join-Path $InstallDir "stockfish"
 $NibblerDir = Join-Path $InstallDir "nibbler"
+$GuiDir = Join-Path $InstallDir "gui"
+$GuiExe = Join-Path $GuiDir "HumanChessGUI.exe"
 $Lc0Exe = Join-Path $EngineDir "lc0.exe"
 $SfExe = Join-Path $StockfishDir "stockfish.exe"
 $ConfigPath = Join-Path $EngineDir "lc0.config"
@@ -462,6 +466,50 @@ function Test-EngineRunning {
     if ($running) { Stop-Task "The engine is running. Close your chess GUI (Nibbler, En Croissant, ...) and try again." }
 }
 
+# The Human Chess GUI from the release. Sets $script:GuiChanged when it was
+# installed or updated.
+function Install-Gui($Manifest) {
+    $script:GuiChanged = $false
+    if (-not $Manifest.gui) { Stop-Task "The latest release ($($script:Release.tag_name)) has no Human Chess GUI yet." }
+    $found = Test-Path $GuiExe
+    if ($State["gui_id"] -eq $Manifest.gui.id -and $found) {
+        Good "The Human Chess GUI is up to date ($($Manifest.gui.id))"
+    } else {
+        $running = Get-Process -Name "HumanChessGUI" -ErrorAction SilentlyContinue
+        if ($running) { Stop-Task "The Human Chess GUI is open. Close it and try again." }
+        Info "Downloading the Human Chess GUI..."
+        $zip = Join-Path (Get-TempDir) $Manifest.gui.file
+        Get-Asset $Manifest.gui.file $zip $Manifest.gui.sha256
+        # Its settings live in %APPDATA%, so replacing the folder keeps them.
+        if (Test-Path $GuiDir) { Remove-Item $GuiDir -Recurse -Force }
+        Expand-Zip $zip $GuiDir
+        if (-not (Test-Path $GuiExe)) { Stop-Task "The download has no HumanChessGUI.exe." }
+        $State["gui_id"] = $Manifest.gui.id
+        Save-State
+        Good "Installed the Human Chess GUI ($($Manifest.gui.id))"
+        $script:GuiChanged = $true
+    }
+    $desktop = [Environment]::GetFolderPath("Desktop")
+    New-Shortcut (Join-Path $desktop "Human Chess GUI.lnk") $GuiExe $GuiDir "Human Chess GUI: analysis with the human-centered engine"
+    $programs = [Environment]::GetFolderPath("Programs")
+    if ($programs) {
+        New-Shortcut (Join-Path $programs "Human Chess GUI.lnk") $GuiExe $GuiDir "Human Chess GUI: analysis with the human-centered engine"
+    }
+}
+
+function Invoke-GuiUpdate {
+    Read-State
+    Step "Human Chess GUI"
+    $manifest = Get-Manifest
+    Install-Gui $manifest
+    if (-not (Test-Path $Lc0Exe)) {
+        Warn "The engine is not installed yet: choose 1 in the main menu, or the GUI has no engine to run."
+    }
+    Write-Host ""
+    Write-Host "Start it from the desktop or the Start menu: Human Chess GUI." -ForegroundColor Green
+    Write-Host "It finds the engine in $Lc0Exe by itself."
+}
+
 function Invoke-Update {
     if (-not [Environment]::Is64BitOperatingSystem) { Stop-Task "This engine needs 64-bit Windows." }
     foreach ($d in $InstallDir, $EngineDir, $NetsDir, $StockfishDir) { New-Item -ItemType Directory -Force $d | Out-Null }
@@ -618,6 +666,15 @@ function Invoke-Update {
         Write-Host $output
     }
 
+    # ---- Human Chess GUI
+    Step "Human Chess GUI"
+    try {
+        Install-Gui $manifest
+        if ($script:GuiChanged) { $changes += "Human Chess GUI" }
+    } catch {
+        Warn "Could not install the Human Chess GUI: $($_.Exception.Message)"
+    }
+
     # ---- Nibbler
     if (-not $NoNibbler) {
         Step "Nibbler (chess GUI)"
@@ -665,7 +722,8 @@ function Invoke-Update {
         Write-Host "Done. Everything was already up to date." -ForegroundColor Green
     }
     Write-Host ""
-    Write-Host "In your chess GUI, add this engine:"
+    Write-Host "Start the Human Chess GUI from the desktop or the Start menu; it finds the engine by itself."
+    Write-Host "In another chess GUI, add this engine:"
     Write-Host "   $Lc0Exe" -ForegroundColor White
 }
 
@@ -864,6 +922,7 @@ function Show-Status {
         Write-Host "   Engine build      $($State['engine_build'])  ($Lc0Exe)"
         Write-Host "   NVIDIA runtime    $($State['runtime_id'])"
         Write-Host "   Stockfish         $($State['stockfish_tag'])"
+        Write-Host "   Human Chess GUI   $($State['gui_id'])"
         Write-Host "   Nibbler           $($State['nibbler_tag'])"
         Write-Host "   Settings file     $ConfigPath"
         Write-Host ""
@@ -918,6 +977,7 @@ while ($true) {
     Write-Host "   2  Change the engine's settings"
     Write-Host "   3  Download more networks"
     Write-Host "   4  Show what is installed"
+    Write-Host "   5  Install or update the Human Chess GUI only"
     Write-Host "   0  Exit"
     $k = Read-Key "Choose:"
     switch ($k) {
@@ -925,6 +985,7 @@ while ($true) {
         "2" { Invoke-Safely { Show-Settings } }
         "3" { Invoke-Safely { Show-Downloads } }
         "4" { Invoke-Safely { Show-Status } }
+        "5" { Invoke-Safely { Invoke-GuiUpdate; Wait-Key } }
     }
     if ($k -eq "0" -or $k -eq "Q") { break }
 }
