@@ -360,6 +360,11 @@ class SearchParams : public BaseSearchParams {
   bool GetOpponentProbabilityBackup() const {
     return options_.Get<bool>(kOpponentProbabilityBackupId);
   }
+  // Human-centered engine: see Search::SendExplanation.
+  bool GetExplainMoves() const { return options_.Get<bool>(kExplainMovesId); }
+  std::string GetStyleName() const {
+    return options_.Get<std::string>(kStyleId);
+  }
   // Human-centered engine: the Style preset sets PlayerEase and
   // SoundnessMaxLoss together; with "Custom", the options' own values count.
   static float PlayerEase(const OptionsDict& options);
@@ -402,6 +407,7 @@ class SearchParams : public BaseSearchParams {
   static const OptionId kPlayerEaseId;
   static const OptionId kStyleId;
   static const OptionId kOpponentProbabilityBackupId;
+  static const OptionId kExplainMovesId;
 
  private:
   const int kSolidTreeThreshold;

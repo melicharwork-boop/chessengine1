@@ -754,6 +754,18 @@ const OptionId SearchParams::kOpponentProbabilityBackupId{
     "two differ when the probabilities change after visits were spent, as "
     "when the closer look (OpponentDeepTactics) cuts a move's probability: "
     "its old visits no longer count at the old weight."};
+const OptionId SearchParams::kExplainMovesId{
+    "explain-moves", "ExplainMoves",
+    "With an opponent model, reports for every root move, about once a "
+    "second, what went into its choice: Stockfish's score, the main "
+    "network's own value, the player model's probability that you would "
+    "play it, the opponent model's likely replies and its chance of a "
+    "mistake, and how easy the position stays for you. Each is an "
+    "'info string HCE move {...}' line in JSON, followed by an 'info string "
+    "HCE pick {...}' line that says why the engine's move was chosen over "
+    "Stockfish's best. Also loads the player model when PlayerEase is 0, "
+    "and has Stockfish score the root moves when the soundness floor is "
+    "off. For the Human Chess GUI."};
 
 namespace {
 struct StylePreset {
@@ -918,6 +930,7 @@ void SearchParams::Populate(OptionsParser* options) {
   options->Add<IntOption>(kSoundnessTimeMsId, 50, 600000) = 2000;
   options->Add<FloatOption>(kPlayerEaseId, 0.0f, 1.0f) = 0.0f;
   options->Add<BoolOption>(kOpponentProbabilityBackupId) = false;
+  options->Add<BoolOption>(kExplainMovesId) = false;
   std::vector<std::string> styles = {"Custom", "Trap", "Practical", "Coach",
                                      "Sound"};
   options->Add<ChoiceOption>(kStyleId, styles) = "Custom";

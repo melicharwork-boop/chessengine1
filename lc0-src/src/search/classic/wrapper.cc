@@ -189,10 +189,13 @@ void ClassicSearch::UpdateOpponentModel() {
 }
 
 void ClassicSearch::UpdatePlayerModel() {
-  // Only loaded while PlayerEase is on, as it takes GPU memory and time.
+  // Only loaded while PlayerEase or ExplainMoves is on, as it takes GPU
+  // memory and time.
+  // ExplainMoves also needs it, for the chance that you find each move.
   const bool wanted =
       opponent_backend_ &&
-      SearchParams::PlayerEase(*options_) > 0.0f;
+      (SearchParams::PlayerEase(*options_) > 0.0f ||
+       options_->Get<bool>(SearchParams::kExplainMovesId));
   const std::string weights = wanted ? PlayerModelWeights(*options_) : "";
   std::string key;
   if (!weights.empty()) {
