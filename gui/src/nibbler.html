@@ -4,7 +4,7 @@
 	<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
 	<!-- https://content-security-policy.com/ -->
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://www.chessdb.cn https://explorer.lichess.org">
-	<title>Nibbler</title>
+	<title>Human Chess GUI</title>
 	<link rel="stylesheet" type="text/css" href="nibbler.css">
 </head>
 
@@ -30,7 +30,11 @@
 
 		<div id="movelist"></div>
 
+		<div id="hcepanel"></div>
+
 	</div>
+
+	<div id="hcetooltip"></div>
 
 	<!-- Special hidden items that show up when needed -->
 
@@ -72,6 +76,7 @@
 	<script src="renderer/81_arrows.js"></script>
 	<script src="renderer/82_infobox.js"></script>
 	<script src="renderer/83_statusbox.js"></script>
+	<script src="renderer/85_human.js"></script>
 	<script src="renderer/90_engine.js"></script>
 	<script src="renderer/95_hub.js"></script>
 	<script src="renderer/97_drag.js"></script>

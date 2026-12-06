@@ -355,7 +355,7 @@ function menu_build() {
 				{
 					label: translate.t("About"),
 					click: () => {
-						let s = `Nibbler ${electron.app.getVersion()} in Electron ${process.versions.electron}\n\n`;
+						let s = `Human Chess GUI ${electron.app.getVersion()}, based on Nibbler by Rooklift (GPL-3.0), in Electron ${process.versions.electron}\n\n`;
 						s += `Engine: ${loaded_engine}\nWeights: ${loaded_weights || loaded_evalfile || "<auto>"}`;
 						alert(win, s);
 					}

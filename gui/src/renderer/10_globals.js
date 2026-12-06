@@ -100,6 +100,7 @@ const forced_lc0_options = {		// These are sent without checking if they are kno
 	"SmartPruningFactor": 0,
 	"UCI_ShowWDL": true,
 	"VerboseMoveStats": true,
+	"ExplainMoves": true,			// Human Chess GUI: the human-centred engine's explanations (see 85_human.js).
 };
 
 const standard_lc0_options = {		// These are only sent if known by the engine.

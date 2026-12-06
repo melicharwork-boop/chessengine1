@@ -22,6 +22,11 @@ const table_prototype = {
 		this.graph_y = null;					// Used by grapher only, value from White's POV between 0 and 1
 		this.graph_y_version = 0;				// Which version (above) was used to generate the graph_y value
 		this.already_autopopulated = false;
+		this.hce = null;						// Human Chess GUI: the engine's latest explanation (see 85_human.js)
+		this.hce_pending = null;
+		this.hce_pending_done = false;
+		this.hce_version = 0;
+		this.hce_note = null;
 	},
 
 	get_graph_y: function() {

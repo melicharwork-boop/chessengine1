@@ -9,9 +9,20 @@ custom_uci.create_if_needed();
 
 Log("");
 Log("======================================================================================================================================");
-Log(`Nibbler startup at ${new Date().toUTCString()}`);
+Log(`Human Chess GUI (Nibbler) startup at ${new Date().toUTCString()}`);
 
 let hub = NewHub();
+
+// Human Chess GUI: on first start, use the human-centred engine next to the GUI.
+
+if (!config.path || !fs.existsSync(config.path)) {
+	let found = human_view.find_engine();
+	if (found) {
+		config.path = found;
+		hub.save_config();
+	}
+}
+
 hub.engine_start(config.path, true);
 
 if (load_err1) {

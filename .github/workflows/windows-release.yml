@@ -32,6 +32,9 @@ env:
   CUDA_VERSION: "13.0.2"
   # cuDNN 9 for CUDA 13 (ONNX Runtime's CUDA provider needs it), from PyPI.
   CUDNN_PACKAGE: "nvidia-cudnn-cu13"
+  # The Electron runtime the Human Chess GUI (gui/, a Nibbler fork) runs in:
+  # the version Nibbler's own releases use.
+  ELECTRON_VERSION: "9.4.4"
 
 jobs:
   engine:
@@ -326,9 +329,55 @@ jobs:
           path: dist/lc0-nets.json
           retention-days: 7
 
+  gui:
+    name: Package the Human Chess GUI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the JavaScript
+        run: |
+          for f in gui/src/*.js gui/src/modules/*.js gui/src/renderer/*.js; do
+            node --check "$f"
+          done
+          python3 -c "import json; json.load(open('gui/src/package.json'))"
+
+      - name: Package for Windows
+        run: |
+          set -euo pipefail
+          base="https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}"
+          name="electron-v${ELECTRON_VERSION}-win32-x64.zip"
+          curl -L --fail --retry 3 -o electron.zip "$base/$name"
+          curl -L --fail --retry 3 -o SHASUMS256.txt "$base/SHASUMS256.txt"
+          expected=$(grep " \*${name}\$" SHASUMS256.txt | cut -d' ' -f1)
+          echo "${expected}  electron.zip" | sha256sum -c -
+          mkdir out
+          unzip -q electron.zip -d out
+          mv out/electron.exe out/HumanChessGUI.exe
+          rm -f out/resources/default_app.asar
+          mkdir -p out/resources/app
+          cp -r gui/src/. out/resources/app/
+          cp gui/LICENSE.md out/LICENSE-HumanChessGUI.md
+          cp gui/README.md out/README-HumanChessGUI.md
+          mkdir dist
+          (cd out && zip -q -r -9 ../dist/human-chess-gui-windows-x64.zip .)
+          version=$(python3 -c "import json; print(json.load(open('gui/src/package.json'))['version'])")
+          echo "${version}-$(git rev-parse --short=10 HEAD:gui)" > dist/gui-id.txt
+          cat dist/gui-id.txt
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui
+          path: |
+            dist/human-chess-gui-windows-x64.zip
+            dist/gui-id.txt
+          retention-days: 7
+
   release:
     name: Publish the release
-    needs: [engine, maia, script, nets]
+    needs: [engine, maia, script, nets, gui]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -369,6 +418,9 @@ jobs:
               "maia": [{"file": p.name, "id": (dist / "maia-id.txt").read_text().strip(),
                         "sha256": sha256(p)} for p in sorted(dist.glob("*.onnx"))],
               "default_maia": "maia3-23m-fp16.onnx",
+              "gui": {"file": "human-chess-gui-windows-x64.zip",
+                      "id": (dist / "gui-id.txt").read_text().strip(),
+                      "sha256": sha256(dist / "human-chess-gui-windows-x64.zip")},
               "lc0_nets": json.loads((dist / "lc0-nets.json").read_text()),
           }
           (dist / "manifest.json").write_text(json.dumps(manifest, indent=2))
@@ -391,6 +443,7 @@ jobs:
           - Engine: lc0.exe with CUDA ${CUDA_VERSION} and ONNX Runtime ${ORT_VERSION}
           - NVIDIA runtime: ${RUNTIME} (needs NVIDIA driver 580 or newer)
           - Maia-3 networks: ${MAIA}
+          - Human Chess GUI: $(cat dist/gui-id.txt) (Nibbler fork, Electron ${ELECTRON_VERSION})
           EOF
           sed -i 's/^          //' notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --title "Engine build ${GITHUB_RUN_NUMBER} (${SHORT})" \
@@ -398,6 +451,7 @@ jobs:
             dist/manifest.json \
             dist/lc0-human-windows-x64.zip \
             dist/cuda-runtime-windows-x64.zip \
+            dist/human-chess-gui-windows-x64.zip \
             dist/*.onnx \
             windows/setup-engine.ps1 \
             windows/Install-or-Update-Engine.bat

@@ -145,11 +145,16 @@ let hub_props = {
 		fenbox.value = this.tree.node.board.fen(true);
 
 		if (new_game_flag) {
+			// Human Chess GUI: keep analysing a newly loaded game or position.
+			let resume = config.hce_autostart && ["analysis_free", "analysis_locked"].includes(config.behaviour);
 			this.node_to_clean = null;
 			this.leela_lock_node = null;
 			this.set_behaviour("halt");					// Will cause "stop" to be sent.
 			if (!config.suppress_ucinewgame) {
 				this.engine.send_ucinewgame();			// Must happen after "stop" is sent.
+			}
+			if (resume) {
+				this.set_behaviour_direct("analysis_free");		// behave("position") below starts the search.
 			}
 			this.send_title();
 			if (this.engine.ever_received_uciok && !this.engine.in_960_mode() && this.tree.node.board.normalchess === false) {
@@ -488,11 +493,14 @@ let hub_props = {
 			this.draw_move_and_active_squares(this.tree.node.move, this.active_square);
 			this.draw_enemies_in_table(this.tree.node.board);
 			this.draw_canvas_arrows();
+			human_view.draw_board_overlay(this.tree.node);
 			this.draw_friendlies_in_table(this.tree.node.board);
 		}
 
 		this.draw_statusbox();
 		this.draw_infobox();
+		human_view.draw(this.tree.node);
+		human_view.draw_tooltip(this.tree.node, did_hoverdraw ? null : this.mouse_point());
 
 		this.grapher.draw(this.tree.node);
 	},
@@ -1075,6 +1083,10 @@ let hub_props = {
 
 			this.set_behaviour("halt");					// Likely redundant (should be "halt" anyway), but ensures the hub is in a sane state.
 			this.engine.send_ucinewgame();				// Relies on the engine not running.
+			if (config.hce_autostart && !this.hce_autostarted) {	// Human Chess GUI: analyse from the start.
+				this.hce_autostarted = true;
+				this.set_behaviour("analysis_free");
+			}
 			return;
 		}
 
@@ -2438,7 +2450,7 @@ let hub_props = {
 	},
 
 	send_title: function() {
-		let title = "Nibbler";
+		let title = "Human Chess GUI";
 		let root = this.tree.root;
 		if (root.tags && root.tags.White && root.tags.White !== "White" && root.tags.Black && root.tags.Black !== "Black") {
 			title += `: ${root.tags.White} - ${root.tags.Black}`;

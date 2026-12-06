@@ -19,19 +19,21 @@ function Config() {}			// This exists solely to make instanceof work.
 Config.prototype = {};
 
 exports.defaults = {
-	"warning": "EDITING THIS FILE WHILE NIBBLER IS RUNNING WILL GENERALLY CAUSE YOUR EDITS TO BE LOST.",
+	"warning": "EDITING THIS FILE WHILE THE GUI IS RUNNING WILL GENERALLY CAUSE YOUR EDITS TO BE LOST.",
 
 	"language": "English",
 
 	"path": null,				// Not undefined, all normal keys should have an actual value.
+
+	"hce_autostart": true,		// Human Chess GUI: start analysing when the GUI opens
 
 	"args_unused": null,
 	"options_unused": null,
 
 	"disable_hw_accel": false,
 
-	"width": 1280,
-	"height": 835,
+	"width": 1720,
+	"height": 900,
 	"board_size": 640,
 	"info_font_size": 16,
 	"pgn_font_size": 16,
@@ -44,8 +46,8 @@ exports.defaults = {
 	"graph_line_width": 2,
 	"graph_minimum_length": 41,					// Desired depth + 1
 
-	"light_square": "#dadada",
-	"dark_square": "#b4b4b4",
+	"light_square": "#f0d9b5",
+	"dark_square": "#b58863",
 	"active_square": "#66aaaa",
 	"move_squares_with_alpha": "#ffff0026",
 

@@ -1,12 +1,13 @@
 {
-	"name": "Nibbler",
-	"version": "2.5.9",
-	"author": "Rooklift",
-	"description": "Leela Chess Zero (Lc0) interface",
+	"name": "HumanChessGUI",
+	"productName": "Human Chess GUI",
+	"version": "0.1.0",
+	"author": "Rooklift (Nibbler); human-centred changes for chessengine1",
+	"description": "Human-centred chess analysis GUI, a fork of Nibbler",
 	"license": "GPL-3.0",
 	"main": "main.js",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/rooklift/nibbler"
+		"url": "https://github.com/melicharwork-boop/chessengine1"
 	}
 }

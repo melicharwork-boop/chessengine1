@@ -115,6 +115,20 @@ let info_receiver_props = {
 
 		let board = node.board;
 
+		// Human Chess GUI: the human-centred engine's explanations (see 85_human.js).
+
+		if (s.startsWith("info string HCE ")) {
+			if (config.log_info_lines) Log("< " + s);
+			human_view.receive(node, s);
+			return;
+		}
+
+		if (s.startsWith("info string Soundness floor") || s.startsWith("info string PlayerEase is off")) {
+			if (config.log_info_lines) Log("< " + s);
+			human_view.note(node, s);
+			return;
+		}
+
 		if (s.startsWith("info") && s.includes(" pv ") && ((!s.includes("lowerbound") && !s.includes("upperbound")) || config.accept_bounds)) {
 
 			if (config.log_info_lines) Log("< " + s);
