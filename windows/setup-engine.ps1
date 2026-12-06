@@ -107,34 +107,52 @@ function Get-Json([string]$Url) {
     return Invoke-RestMethod -Uri $Url -Headers $ApiHeaders -UseBasicParsing
 }
 
-# Downloads a file, with a progress bar and retries, and checks its SHA-256
-# when one is given.
+# Downloads a file, with a progress bar, and checks its SHA-256 when one is
+# given. An interrupted download resumes where it stopped: the partial file
+# is kept in the install folder's "downloads" folder, also across runs.
 function Get-File([string]$Url, [string]$Destination, [string]$Sha256 = "") {
     New-Item -ItemType Directory -Force (Split-Path $Destination) | Out-Null
-    $part = "$Destination.part"
+    $partDir = Join-Path $InstallDir "downloads"
+    New-Item -ItemType Directory -Force $partDir | Out-Null
+    $part = Join-Path $partDir ((Split-Path $Destination -Leaf) + ".part")
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     $ok = $false
-    for ($attempt = 1; $attempt -le 3 -and -not $ok; $attempt++) {
+    $attempts = 20
+    for ($attempt = 1; $attempt -le $attempts -and -not $ok; $attempt++) {
         try {
             if ($curl) {
-                & $curl.Source -L --fail --retry 3 --retry-delay 5 --progress-bar -A $UserAgent -o $part $Url
-                if ($LASTEXITCODE -ne 0) { throw "curl exit code $LASTEXITCODE" }
+                $resume = @()
+                if ((Test-Path $part) -and (Get-Item $part).Length -gt 0) {
+                    $resume = @("-C", "-")
+                    if ($attempt -eq 1) { Info ("Resuming an earlier download at {0}..." -f (Format-Size (Get-Item $part).Length)) }
+                }
+                & $curl.Source -L --fail --connect-timeout 30 --speed-limit 1024 --speed-time 60 --progress-bar -A $UserAgent @resume -o $part $Url
+                $code = $LASTEXITCODE
+                # 33 or 416: the server can't resume (or the file is already
+                # complete); the checksum below decides
+                if ($code -eq 33 -or ($code -eq 22 -and $resume.Count -gt 0)) {
+                    if ($Sha256 -and (Get-FileHash $part -Algorithm SHA256).Hash -eq $Sha256.ToUpper()) { $ok = $true; break }
+                    Remove-Item $part -Force -ErrorAction SilentlyContinue
+                    throw "the server could not resume; starting over"
+                }
+                if ($code -ne 0) { throw "curl exit code $code" }
             } else {
                 Invoke-WebRequest -Uri $Url -OutFile $part -UseBasicParsing -UserAgent $UserAgent
             }
             $ok = $true
         } catch {
-            Warn "Download attempt $attempt failed: $_"
-            Remove-Item $part -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 5
+            $have = ""
+            if (Test-Path $part) { $have = " (have {0} so far)" -f (Format-Size (Get-Item $part).Length) }
+            Warn "Download interrupted$have`: $_. Retrying ($attempt of $attempts)..."
+            Start-Sleep -Seconds ([Math]::Min(60, 5 * $attempt))
         }
     }
-    if (-not $ok) { Stop-Task "Could not download $Url" }
+    if (-not $ok) { Stop-Task "Could not download $Url. Check your internet connection and choose 1 again: the download continues where it stopped." }
     if ($Sha256) {
         $actual = (Get-FileHash $part -Algorithm SHA256).Hash
         if ($actual -ne $Sha256.ToUpper()) {
             Remove-Item $part -Force
-            Stop-Task "The download of $Url was damaged (its checksum does not match). Try again."
+            Stop-Task "The download of $Url was damaged (its checksum does not match). Choose 1 again to download it afresh."
         }
     }
     Move-Item $part $Destination -Force
@@ -798,7 +816,11 @@ while ($true) {
     if (-not (Test-Path $Lc0Exe)) {
         Write-Host "Not installed yet: choose 1." -ForegroundColor Yellow
     } else {
-        Write-Host "Engine build $($State['engine_build']); style $(Get-Setting 'style'); ratings: opponent $(Get-Setting 'opponent-model-rating'), you $(Get-Setting 'opponent-model-own-rating')"
+        if (Test-Path $ConfigPath) {
+            Write-Host "Engine build $($State['engine_build']); style $(Get-Setting 'style'); ratings: opponent $(Get-Setting 'opponent-model-rating'), you $(Get-Setting 'opponent-model-own-rating')"
+        } else {
+            Write-Host "The install has not finished yet (no settings file): choose 1." -ForegroundColor Yellow
+        }
     }
     Write-Host ""
     Write-Host "   1  Install or update everything"
