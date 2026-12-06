@@ -42,6 +42,14 @@ const HCE_SETTINGS = [
 		help: "How much the engine assumes you play like a human of your rating. Only used with Style Custom."},
 	{name: "OpponentModelWeights", label: "Maia network", kind: "net",
 		help: "The human model. Bigger networks predict better but are slower."},
+	{name: "ExplainHorizon", label: "Look ahead (opponent moves)", kind: "number", min: 1, max: 30, step: 1,
+		help: "How many of the opponent's moves ahead the survival chance, the likely line and the trap line look. The engine only knows as far as it searched, usually 3 to 6 moves on a GPU; the panel says when a line is shorter."},
+	{name: "ExplainGoodLoss", label: "Good reply loses at most (points)", kind: "number", min: 1, max: 100, step: 1,
+		help: "A reply counts as good when it gives up at most this many points of winning chances compared with the best reply. Lichess calls 10 an inaccuracy, 20 a mistake, 30 a blunder."},
+	{name: "ExplainLooseLoss", label: "Looser limit (points)", kind: "number", min: 1, max: 100, step: 1,
+		help: "Used for the second survival chance: how often the opponent gets through without ever losing more than this."},
+	{name: "ExplainHardShare", label: "Hard decision below (%)", kind: "number", min: 1, max: 100, step: 5,
+		help: "A turn is a hard decision when the good replies together are less likely than this, by Maia at the player's rating."},
 ];
 
 const STYLE_PRESET_VALUES = {
@@ -65,6 +73,24 @@ function HceScore(q) {			// q from -1 to 1 -> expected score in %
 	return ((q + 1) * 50).toFixed(0);
 }
 
+function HceQPawns(q) {			// Lc0's usual conversion of Q to centipawns, for the hover text
+	let x = Math.max(-0.999, Math.min(0.999, q));
+	return HcePawns(Math.round(90 * Math.tan(1.5637541897 * x)));
+}
+
+function HceScoreCell(q) {
+	if (typeof q !== "number" || !Number.isFinite(q)) return `<span class="hce_na">–</span>`;
+	return `<span title="Expected score ${HceScore(q)}% for the side to move: about ${HceQPawns(q)} pawns">${HceScore(q)}%</span>`;
+}
+
+function HceHelp(text) {
+	return `<span class="hce_q" title="${HceEscape(text)}">?</span>`;
+}
+
+function HceCaption(text) {
+	return `<div class="hce_caption">${text}</div>`;
+}
+
 function HcePawns(cp) {
 	if (typeof cp !== "number" || !Number.isFinite(cp)) return "";
 	if (Math.abs(cp) >= 20000) return cp > 0 ? "+M" : "-M";
@@ -86,6 +112,7 @@ function NewHumanView() {
 	hv.selected_move = null;		// Move clicked in the table (details shown)
 	hv.show_all = false;
 	hv.settings_open = false;
+	hv.help_open = false;
 	hv.settings_values = null;		// While the settings form is open
 	hv.last_draw_key = null;
 	hv.last_tooltip_key = null;
@@ -222,7 +249,10 @@ let human_view_props = {
 				let cls = Math.abs(diff) < 0.02 ? "" : ((diff > 0) === better_is_higher ? "hce_up" : "hce_down");
 				lines.push(`<span class="${cls}">${label}: ${HcePct(a)}% vs ${HcePct(b)}%</span>`);
 			};
-			cmp("Opponent's chance of a mistake", P.err, S.err);
+			cmp("Opponent's chance of a mistake on the next move", P.err, S.err);
+			if (P.deep && S.deep) {
+				cmp(`Opponent gets through the next ${P.deep.x} moves without a mistake`, P.deep.surv, S.deep.surv, false);
+			}
 			cmp("Your chance of finding good moves next", P.ease, S.ease);
 			cmp("Chance a human of your rating finds the move", P.own, S.own);
 			if (typeof P.q === "number" && typeof S.q === "number") {
@@ -249,14 +279,22 @@ let human_view_props = {
 
 		let hce = node.table.hce;
 		let key = [node.id, node.table.hce_version, this.hover_move, this.selected_move, this.show_all,
-			this.settings_open, node.table.hce_note, hub.engine.filepath].join("|");
+			this.settings_open, this.help_open, node.table.hce_note, hub.engine.filepath].join("|");
 
 		if (key === this.last_draw_key) return;
 
 		if (this.settings_open) {
-			if (this.last_draw_key === null || !this.last_draw_key.endsWith("SETTINGS")) {
+			if (this.last_draw_key !== "SETTINGS") {
 				this.draw_settings();
 				this.last_draw_key = "SETTINGS";
+			}
+			return;
+		}
+
+		if (this.help_open) {
+			if (this.last_draw_key !== "HELP") {
+				this.draw_help();
+				this.last_draw_key = "HELP";
 			}
 			return;
 		}
@@ -265,8 +303,9 @@ let human_view_props = {
 
 		let html = [];
 
-		html.push(`<div class="hce_header"><span class="hce_title">Human view</span>`);
-		html.push(`<span class="hce_button" data-hce="settings">Engine settings</span></div>`);
+		html.push(`<div class="hce_header"><span class="hce_title">Human view</span><span>`);
+		html.push(`<span class="hce_button" data-hce="help">What do these numbers mean?</span>`);
+		html.push(`<span class="hce_button" data-hce="settings">Engine settings</span></span></div>`);
 
 		if (!hce || !hce.pick) {
 			html.push(`<div class="hce_empty">${this.empty_message(node)}</div>`);
@@ -277,6 +316,12 @@ let human_view_props = {
 		let pick = hce.pick;
 		let board = node.board;
 		let obj = HCE_OBJECTIVES[pick.obj] || HCE_OBJECTIVES.expected;
+		let any = Object.values(hce.moves)[0];
+		let lim = any && any.lim ? any.lim : {good: 10, loose: 20, hard: 40};
+		let horizon = 0;
+		for (let r of Object.values(hce.moves)) {
+			if (r.deep) horizon = r.deep.x;
+		}
 
 		// Settings line
 
@@ -292,11 +337,12 @@ let human_view_props = {
 		// Pick and why
 
 		html.push(`<div class="hce_pick">`);
+		html.push(HceCaption(`The move the engine would play, compared with what Stockfish and the plain Lc0 network would play.`));
 		html.push(`<div class="hce_pickline"><span class="hce_chip hce_chip_pick">Engine: ${HceEscape(this.san(board, pick.m))}</span>`);
 		if (pick.sf) html.push(`<span class="hce_chip hce_chip_sf">Stockfish: ${HceEscape(this.san(board, pick.sf))}</span>`);
 		if (pick.lc0) html.push(`<span class="hce_chip hce_chip_lc0">Lc0 net: ${HceEscape(this.san(board, pick.lc0))}</span>`);
 		html.push(`</div>`);
-		html.push(`<div class="hce_objective"><span class="hce_badge ${obj.cls}">${obj.label}</span> ${obj.text}</div>`);
+		html.push(`<div class="hce_objective"><span class="hce_badge ${obj.cls}">${obj.label}</span> ${obj.text} ${HceHelp("The badge names the reason that decided between the engine's move and Stockfish's best move: Trap = the opponent goes wrong more often; Ease = you keep finding good moves more easily; Natural move = a human finds the move itself more easily; Expected score = it simply scores better against the modelled human.")}</div>`);
 		html.push(`<div class="hce_why">${this.why_text(node)}</div>`);
 		html.push(`</div>`);
 
@@ -306,15 +352,17 @@ let human_view_props = {
 		let total_n = 0;
 		for (let r of Object.values(hce.moves)) total_n += r.n;
 
+		html.push(HceCaption(`Every move the engine looked at. Click a row for details, double-click to play it. Hover a column name for what it means.`));
 		html.push(`<table class="hce_table"><thead><tr>`);
-		html.push(`<th title="Click a move to see the opponent's likely replies. Double-click to play it.">Move</th>`);
-		html.push(`<th title="Expected score (%) against the modelled human opponent: what the engine maximises.">Engine</th>`);
-		html.push(`<th title="Stockfish's evaluation in pawns, from the side to move. Grey: removed by the soundness floor.">SF</th>`);
-		html.push(`<th title="The Lc0 network's own evaluation of the position after the move (expected score %), before any human modelling.">Lc0</th>`);
-		html.push(`<th title="Maia: chance that a human of your rating plays this move here.">You find it</th>`);
-		html.push(`<th title="Maia: chance that the opponent replies with a mistake (loses 10+ points of winning chances against their best reply).">Opp. mistake</th>`);
-		html.push(`<th title="Chance that you keep finding good moves after the opponent's likely replies (Maia at your rating).">Ease</th>`);
-		html.push(`<th title="Share of the engine's search spent on this move.">Search</th>`);
+		html.push(`<th title="The move. ★ = the engine's choice, SF = Stockfish's best, Lc0 = the Lc0 network's favourite, floor = not allowed because Stockfish says it loses too much.">Move</th>`);
+		html.push(`<th title="How well this move scores for you against the modelled human opponent, as an expected score: 50% = even, 60% = like winning 6 games of 10 (draws count half). This is what the engine maximises. Hover a number for the pawn equivalent.">Engine<span class="hce_q">?</span></th>`);
+		html.push(`<th title="Stockfish's evaluation in pawns, from the side to move: +1.00 = about a pawn better. Stockfish assumes perfect play by both sides.">SF<span class="hce_q">?</span></th>`);
+		html.push(`<th title="The Lc0 network's own instant opinion of the position after the move, as an expected score, before any human modelling. It is what plain Lc0 would think without searching.">Lc0<span class="hce_q">?</span></th>`);
+		html.push(`<th title="How likely a human of YOUR rating is to play this move here, according to Maia. 40% = 4 out of 10 such players would choose it.">You find<span class="hce_q">?</span></th>`);
+		html.push(`<th title="After this move: how likely the opponent's very next reply is a mistake (loses more than ${lim.good} points of winning chances compared with their best reply), according to Maia at their rating.">Mistake<span class="hce_q">?</span></th>`);
+		html.push(`<th title="Looking ${horizon || "several"} opponent moves ahead: how often the opponent gets through without a single mistake. LOW is good for trapping: 20% means they go wrong somewhere 8 times out of 10.">Survives<span class="hce_q">?</span></th>`);
+		html.push(`<th title="After this move and the opponent's likely replies: how likely you are to find a good move next (Maia at your rating). HIGH means the position is easy to play for you.">Ease<span class="hce_q">?</span></th>`);
+		html.push(`<th title="How much of its thinking the engine spent on this move. More = it is more sure about the numbers.">Search<span class="hce_q">?</span></th>`);
 		html.push(`</tr></thead><tbody>`);
 
 		for (let r of rows) {
@@ -330,11 +378,12 @@ let human_view_props = {
 			if (r.drop) marks += `<span class="hce_mark hce_mark_drop" title="Removed by the soundness floor: loses too much by Stockfish">floor</span>`;
 			html.push(`<tr class="${classes.join(" ")}" data-move="${HceEscape(r.m)}">`);
 			html.push(`<td class="hce_move">${HceEscape(this.san(board, r.m))} ${marks}</td>`);
-			html.push(`<td>${HceScore(r.q)}${typeof r.q === "number" ? "%" : ""}</td>`);
+			html.push(`<td>${HceScoreCell(r.q)}</td>`);
 			html.push(`<td>${HcePawns(r.sf)}</td>`);
-			html.push(`<td>${HceScore(r.v)}${typeof r.v === "number" ? "%" : ""}</td>`);
+			html.push(`<td>${HceScoreCell(r.v)}</td>`);
 			html.push(`<td>${HceBar(r.own, "hce_bar_own")}</td>`);
 			html.push(`<td>${HceBar(r.err, "hce_bar_err")}</td>`);
+			html.push(`<td>${HceBar(r.deep ? r.deep.surv : null, "hce_bar_surv")}</td>`);
 			html.push(`<td>${HceBar(r.ease, "hce_bar_ease")}</td>`);
 			html.push(`<td>${total_n > 0 ? HcePct(r.n / total_n) + "%" : ""}</td>`);
 			html.push(`</tr>`);
@@ -347,7 +396,7 @@ let human_view_props = {
 		let detail_move = this.hover_move || this.selected_move || pick.m;
 		let d = hce.moves[detail_move];
 		if (d) {
-			html.push(this.detail_html(node, d));
+			html.push(this.detail_html(node, d, lim));
 		}
 
 		if (node.table.hce_note) {
@@ -370,51 +419,199 @@ let human_view_props = {
 		return "Waiting for the engine's report... If nothing appears after a few seconds, this engine does not send the human-centred details: choose the human-centred lc0.exe and make sure an opponent model (Maia) is set.";
 	},
 
-	detail_html: function(node, d) {
+	detail_html: function(node, d, lim) {
 
 		let board = node.board;
 		let html = [];
 		let san = this.san(board, d.m);
 
 		html.push(`<div class="hce_detail"><div class="hce_detail_title">After ${HceEscape(san)}</div>`);
+		html.push(HceCaption(`What happens after this move, according to the engine's search and the human models. Percentages of "score" are expected scores for you: 50% = even.`));
 		html.push(`<div class="hce_detail_grid">`);
-		html.push(`<span>Engine (vs human)</span><b>${HceScore(d.q) ? HceScore(d.q) + "%" : "–"}</b>`);
-		html.push(`<span>If the opponent finds the best reply</span><b>${HceScore(d.qb) ? HceScore(d.qb) + "%" : "–"}</b>`);
-		html.push(`<span>Stockfish</span><b>${HcePawns(d.sf) || "–"}${d.drop ? " (removed by floor)" : ""}</b>`);
-		html.push(`<span>Lc0 network</span><b>${HceScore(d.v) ? HceScore(d.v) + "%" : "–"}</b>`);
-		html.push(`<span>Lc0 policy (instinct)</span><b>${HcePct(d.p, 1)}%</b>`);
-		html.push(`<span>You find it (Maia)</span><b>${typeof d.own === "number" ? HcePct(d.own, 1) + "%" : "–"}</b>`);
-		html.push(`<span>Opponent mistake / blunder</span><b>${typeof d.err === "number" ? HcePct(d.err) + "% / " + HcePct(d.blun) + "%" : "–"}</b>`);
-		html.push(`<span>Your ease afterwards</span><b>${typeof d.ease === "number" ? HcePct(d.ease) + "%" : "–"}</b>`);
+		let row = (label, value, help) => {
+			html.push(`<span>${label} ${help ? HceHelp(help) : ""}</span><b>${value}</b>`);
+		};
+		row("Score vs the modelled human", HceScoreCell(d.q), "The engine's main number: your expected score if the opponent plays like Maia at their rating from here on.");
+		row("Score if the opponent finds the best reply", HceScoreCell(d.qb), "Your expected score if the opponent answers this move with their best reply (and plays like Maia after that).");
+		row("Stockfish", (HcePawns(d.sf) || "–") + (d.drop ? " (removed by floor)" : ""), "Stockfish's evaluation in pawns. 'Removed by floor' means the engine is not allowed to play it because Stockfish says it gives away too much.");
+		row("Lc0 network's instant opinion", HceScoreCell(d.v), "What the plain Lc0 network thinks of the position after the move, at a glance, before any human modelling or search.");
+		row("Lc0 policy (instinct)", HcePct(d.p, 1) + "%", "How strongly the Lc0 network's instinct suggests this move, before searching.");
+		row("You find it (Maia)", typeof d.own === "number" ? HcePct(d.own, 1) + "%" : "–", "How likely a human of your rating is to play this move here.");
+		row("Opponent's next reply is a mistake / blunder", typeof d.err === "number" ? HcePct(d.err) + "% / " + HcePct(d.blun) + "%" : "–", `Chance that the opponent's very next reply loses more than ${lim.good} points of winning chances (mistake), or 30 or more (blunder), compared with their best reply.`);
+		row("Your ease afterwards", typeof d.ease === "number" ? HcePct(d.ease) + "%" : "–", "After the opponent's likely replies: how likely you are to find a good move next.");
 		html.push(`</div>`);
 
 		if (Array.isArray(d.rep) && d.rep.length > 0) {
-			let after;
-			try {
-				after = board.move(d.m);
-			} catch (err) {
-				after = null;
-			}
-			html.push(`<div class="hce_detail_sub">Opponent's likely replies (Maia at their rating)</div>`);
+			let after = this.after(board, [d.m]);
+			html.push(`<div class="hce_detail_sub">Opponent's likely replies ${HceHelp("The replies Maia expects from a player of the opponent's rating, with how likely each is and how many points of winning chances it gives away compared with their best reply.")}</div>`);
 			html.push(`<table class="hce_replies">`);
 			for (let r of d.rep) {
 				let rsan = after ? this.san(after, after.c960_castling_converter(r.m)) : r.m;
 				let verdict = "";
 				if (typeof r.loss === "number") {
 					if (r.loss >= 0.6) verdict = `<span class="hce_blunder">blunder</span>`;
-					else if (r.loss >= 0.2) verdict = `<span class="hce_mistake">mistake</span>`;
+					else if (r.loss * 50 > lim.good) verdict = `<span class="hce_mistake">mistake</span>`;
 					else if (r.loss < 0.02) verdict = `<span class="hce_good">best</span>`;
+					else verdict = `<span class="hce_dim">good</span>`;
 				} else {
 					verdict = `<span class="hce_dim">not searched</span>`;
 				}
 				let loss = typeof r.loss === "number" ? `−${(r.loss * 50).toFixed(0)} pts` : "";
-				html.push(`<tr><td class="hce_move">${HceEscape(rsan)}</td><td>${HceBar(r.p, "hce_bar_rep")}</td><td class="hce_dim" title="Expected score the opponent gives up against their best reply">${loss}</td><td>${verdict}</td></tr>`);
+				html.push(`<tr><td class="hce_move">${HceEscape(rsan)}</td><td>${HceBar(r.p, "hce_bar_rep")}</td><td class="hce_dim" title="Points of winning chances the opponent gives away compared with their best reply">${loss}</td><td>${verdict}</td></tr>`);
 			}
 			html.push(`</table>`);
 		}
 
+		if (d.deep) {
+			html.push(this.deep_html(node, d, lim));
+		}
+
 		html.push(`</div>`);
 		return html.join("");
+	},
+
+	// A board after `moves` from `board`, or null.
+
+	after: function(board, moves) {
+		let b = board;
+		try {
+			for (let m of moves) {
+				m = b.c960_castling_converter(m);
+				if (b.illegal(m)) return null;
+				b = b.move(m);
+			}
+		} catch (err) {
+			return null;
+		}
+		return b;
+	},
+
+	// SAN for a line of moves from `board`, with move numbers.
+
+	line_san: function(board, moves) {
+		let out = [];
+		let b = board;
+		for (let m of moves) {
+			if (!b) break;
+			m = b.c960_castling_converter(m);
+			if (b.illegal(m)) break;
+			let prefix = b.active === "w" ? `${b.fullmove}. ` : (out.length === 0 ? `${b.fullmove}... ` : "");
+			out.push(prefix + b.nice_string(m));
+			b = b.move(m);
+		}
+		return out;
+	},
+
+	deep_html: function(node, d, lim) {
+
+		let deep = d.deep;
+		let board = node.board;
+		let html = [];
+		let x = deep.x;
+
+		html.push(`<div class="hce_deep">`);
+		html.push(`<div class="hce_detail_sub hce_section">Looking ${x} opponent moves ahead</div>`);
+		html.push(HceCaption(`Follows the lines a human opponent is likely to play, with the engine's best answers for you. A "good" reply loses at most ${lim.good} points of winning chances; a "hard decision" is a turn where the good replies together are less than ${lim.hard}% likely.`));
+		if (deep.seen < x) {
+			html.push(`<div class="hce_warn">The engine searched the likely line only ${deep.seen} of ${x} moves deep so far, so the numbers below cover ${deep.seen} moves. Let it think longer to see further.</div>`);
+		}
+
+		html.push(`<div class="hce_detail_grid">`);
+		let row = (label, value, help) => {
+			html.push(`<span>${label} ${help ? HceHelp(help) : ""}</span><b>${value}</b>`);
+		};
+		row(`Opponent survives ${x} moves without a mistake`, HcePct(deep.surv) + "%",
+			`The chance that the opponent plays only good replies (losing at most ${lim.good} points) on each of their next ${x} moves. Low = good for trapping. Example: 20% means that 8 times out of 10 they go wrong somewhere along the way.`);
+		row(`...without losing more than ${lim.loose} points at once`, HcePct(deep.survY) + "%",
+			`The same, with a looser limit: the chance that none of their next ${x} replies gives away more than ${lim.loose} points.`);
+		row(`Your score if they play perfectly for ${x} moves`, HceScoreCell(deep.perf),
+			`Your expected score if the opponent finds the best reply every time for ${x} moves (and plays like Maia after that). This is the "worst case" for the trap.`);
+		row(`Your score if they play only good moves`, HceScoreCell(deep.goodq),
+			`Your expected score if the opponent avoids every mistake for ${x} moves, choosing among the good replies as a human would.`);
+		let opp_hard = (deep.main || []).filter(s => s.g < lim.hard / 100).length;
+		let my_hard = (deep.mine || []).filter(g => g < lim.hard / 100).length;
+		row(`Hard decisions on the likely line`, `opponent ${opp_hard} of ${(deep.main || []).length}, you ${my_hard} of ${(deep.mine || []).length}`,
+			`How many turns on the most likely line are hard: the good moves together are less than ${lim.hard}% likely for a player of that rating. You want many for the opponent and few for you.`);
+		html.push(`</div>`);
+
+		// The most likely line, turn by turn.
+
+		if (Array.isArray(deep.main) && deep.main.length > 0) {
+			html.push(`<div class="hce_detail_sub">The most likely line ${HceHelp("Each row is one turn: the opponent's most likely move (and how likely it is), how likely they are to find any good move there, then your best answer and how likely you are to find a good move.")}</div>`);
+			html.push(`<table class="hce_replies hce_mainline"><tr class="hce_dim"><td></td><td>Opponent plays</td><td>Good moves likely</td><td>You answer</td><td>Good moves likely</td></tr>`);
+			let b = this.after(board, [d.m]);
+			for (let i = 0; i < deep.main.length; i++) {
+				let st = deep.main[i];
+				if (!b) break;
+				let om = b.c960_castling_converter(st.m);
+				let osan = b.illegal(om) ? st.m : b.nice_string(om);
+				let num = b.fullmove;
+				b = b.illegal(om) ? null : b.move(om);
+				let msan = "";
+				if (st.me && b) {
+					let mm = b.c960_castling_converter(st.me);
+					if (!b.illegal(mm)) {
+						msan = b.nice_string(mm);
+						b = b.move(mm);
+					} else {
+						b = null;
+					}
+				}
+				let opp_hard_badge = st.g < lim.hard / 100 ? ` <span class="hce_hard">hard</span>` : "";
+				let mine = (deep.mine || [])[i];
+				let my_badge = typeof mine === "number" && mine < lim.hard / 100 ? ` <span class="hce_hard hce_hard_me">hard</span>` : "";
+				html.push(`<tr><td class="hce_dim">${num}</td><td class="hce_move">${HceEscape(osan)} <span class="hce_dim">${HcePct(st.p)}%</span></td>`);
+				html.push(`<td>${HceBar(st.g, "hce_bar_surv")}${opp_hard_badge}</td>`);
+				html.push(`<td class="hce_move">${HceEscape(msan)}</td><td>${typeof mine === "number" ? HceBar(mine, "hce_bar_ease") + my_badge : ""}</td></tr>`);
+			}
+			html.push(`</table>`);
+		}
+
+		// The trap line.
+
+		if (deep.trap) {
+			let t = deep.trap;
+			let moves = [d.m].concat(t.line.map(s => s.m));
+			let sans = this.line_san(board, moves);
+			let end = this.after(board, moves);
+			html.push(`<div class="hce_detail_sub hce_section">Trap line ${HceHelp("Of all the spots in the next moves, this is where the opponent is most likely to go wrong, counting both the chance of getting there (by playing good moves) and the chance of a mistake once there.")}</div>`);
+			html.push(HceCaption(`Where the opponent is most likely to go wrong in the next ${x} moves.`));
+			html.push(`<div class="hce_trapline">${HceEscape(sans.join(" "))}</div>`);
+			let mis = "";
+			if (t.mis && end) {
+				let mm = end.c960_castling_converter(t.mis.m);
+				let msan = end.illegal(mm) ? t.mis.m : end.nice_string(mm);
+				mis = `The likeliest mistake there is <b>${HceEscape(msan)}</b> (${HcePct(t.mis.p)}% likely), which gives away ${(t.mis.loss * 50).toFixed(0)} points of winning chances.`;
+			}
+			html.push(`<div class="hce_why">The opponent reaches this position by good moves ${HcePct(t.reach)}% of the time, and then goes wrong ${HcePct(t.err)}% of the time: the trap works <b>${HcePct(t.chance, 1)}%</b> of the time. ${mis}</div>`);
+			html.push(`<div class="hce_tablefoot"><span class="hce_link" data-hce="playtrap" data-move="${HceEscape(d.m)}">Go to the trap position</span></div>`);
+		}
+
+		html.push(`</div>`);
+		return html.join("");
+	},
+
+	draw_help: function() {
+		let html = [];
+		html.push(`<div class="hce_header"><span class="hce_title">What do these numbers mean?</span><span class="hce_button" data-hce="close_help">Back</span></div>`);
+		html.push(`<div class="hce_help_page">`);
+		let item = (title, text) => html.push(`<h4>${title}</h4><p>${text}</p>`);
+		item("The idea", "Stockfish looks for the objectively best move, assuming both players are perfect. This engine looks for the move that scores best against a <i>human</i>: it uses Maia, a network trained on millions of human games, to predict what players of a given rating actually play. It then prefers moves where the opponent is likely to go wrong, or where good moves stay easy for you, as long as Stockfish says the move does not give away too much (the soundness floor).");
+		item("Expected score (the % numbers)", "Like a match result: 50% = even, 60% = you would score 6 out of 10 games (a draw counts half), 100% = always winning. Hover any % to see roughly how many pawns that is. The engine's main number is your expected score against the modelled human opponent.");
+		item("Points of winning chances", "The difference between two expected scores. If the best reply leaves the opponent at 50% and another reply leaves them at 40%, that reply gives away 10 points. Lichess calls 10 points an inaccuracy, 20 a mistake and 30 a blunder.");
+		item("Engine, Stockfish, Lc0", "Engine = the expected score against a human (what this engine maximises). SF = Stockfish's evaluation in pawns (perfect play). Lc0 = the Lc0 network's instant opinion before any human modelling. When they disagree, the 'why' lines say which goal made the difference.");
+		item("You find it", "How likely a player of your rating is to choose this move, according to Maia. A great move that only 2% of players find is hard to play over the board.");
+		item("Mistake", "How likely the opponent's very next reply is a mistake, according to Maia at the opponent's rating.");
+		item("Survives", "Looking several of the opponent's moves ahead: how often they get through every turn without a single mistake. Example: 20% means they go wrong somewhere 8 times out of 10. Lower is better for you.");
+		item("Ease", "After the opponent's likely replies: how likely you are to find a good move. High ease means the position plays itself for you.");
+		item("Hard decision", "A turn where the good moves together are unlikely to be found (by default less than 40%). Many hard decisions for the opponent and few for you is the ideal practical position.");
+		item("Score if they play perfectly / only good moves", "The worst case: what you still score if the opponent finds the best reply every time for the next moves. And the 'careful but human' case: they never blunder but pick among good moves like a human would. If even the worst case is fine for you, the trap costs nothing.");
+		item("Trap line", "The spot in the next moves where the opponent is most likely to go wrong. 'Trap works 12%' = the chance they reach that position by playing good moves times the chance they then make a mistake there. Click 'Go to the trap position' to put the line on the board.");
+		item("Soundness floor", "The engine is never allowed a move that Stockfish thinks loses more than a set amount (depends on the style). These moves are grey and marked 'floor'.");
+		item("How far the numbers reach", "All the look-ahead numbers come from the engine's own search, which goes deepest in the likely lines. If a line was searched less deep than the look-ahead setting, the panel says so. Letting the engine think longer makes them more reliable.");
+		item("Settings", "Engine settings changes the style, both ratings, how far to look ahead, and what counts as a good reply and a hard decision. Ratings are Lichess ratings: FIDE 1800 to 2400 is about Lichess 2000 to 2500.");
+		html.push(`</div>`);
+		hce_panel.innerHTML = html.join("");
 	},
 
 	// ------------------------------------------------------------------------------------------
@@ -430,6 +627,19 @@ let human_view_props = {
 		let action = target.dataset ? target.dataset.hce : null;
 		if (action === "settings") {
 			this.open_settings();
+			return;
+		}
+		if (action === "help") {
+			this.help_open = true;
+			return;
+		}
+		if (action === "close_help") {
+			this.help_open = false;
+			this.last_draw_key = null;
+			return;
+		}
+		if (action === "playtrap") {
+			this.play_trap(target.dataset.move);
 			return;
 		}
 		if (action === "showall") {
@@ -448,6 +658,21 @@ let human_view_props = {
 		let tr = target.closest ? target.closest("tr.hce_row") : null;
 		if (tr) {
 			this.selected_move = tr.dataset.move;
+		}
+	},
+
+	play_trap: function(move) {
+		let node = hub.tree.node;
+		let d = node.table.hce ? node.table.hce.moves[move] : null;
+		if (!d || !d.deep || !d.deep.trap) return;
+		let moves = [d.m].concat(d.deep.trap.line.map(s => s.m));
+		this.selected_move = null;
+		this.hover_move = null;
+		for (let m of moves) {
+			let b = hub.tree.node.board;
+			m = b.c960_castling_converter(m);
+			if (b.illegal(m)) break;
+			hub.move(m);
 		}
 	},
 

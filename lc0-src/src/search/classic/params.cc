@@ -766,6 +766,24 @@ const OptionId SearchParams::kExplainMovesId{
     "Stockfish's best. Also loads the player model when PlayerEase is 0, "
     "and has Stockfish score the root moves when the soundness floor is "
     "off. For the Human Chess GUI."};
+const OptionId SearchParams::kExplainHorizonId{
+    "explain-horizon", "ExplainHorizon",
+    "ExplainMoves: how many of the opponent's moves ahead the survival "
+    "chances, the most likely line and the trap line look, as far as the "
+    "search went."};
+const OptionId SearchParams::kExplainGoodLossId{
+    "explain-good-loss", "ExplainGoodLoss",
+    "ExplainMoves: a reply is good when it loses at most this many points of "
+    "winning chances (expected score in %) against the best reply there. "
+    "Lichess counts 10 as an inaccuracy, 20 as a mistake, 30 as a blunder."};
+const OptionId SearchParams::kExplainLooseLossId{
+    "explain-loose-loss", "ExplainLooseLoss",
+    "ExplainMoves: the looser limit, in the same points, for the second "
+    "survival chance."};
+const OptionId SearchParams::kExplainHardShareId{
+    "explain-hard-share", "ExplainHardShare",
+    "ExplainMoves: a turn is a hard decision when the good replies together "
+    "are less likely than this many percent."};
 
 namespace {
 struct StylePreset {
@@ -931,6 +949,10 @@ void SearchParams::Populate(OptionsParser* options) {
   options->Add<FloatOption>(kPlayerEaseId, 0.0f, 1.0f) = 0.0f;
   options->Add<BoolOption>(kOpponentProbabilityBackupId) = false;
   options->Add<BoolOption>(kExplainMovesId) = false;
+  options->Add<IntOption>(kExplainHorizonId, 1, 30) = 5;
+  options->Add<IntOption>(kExplainGoodLossId, 1, 100) = 10;
+  options->Add<IntOption>(kExplainLooseLossId, 1, 100) = 20;
+  options->Add<IntOption>(kExplainHardShareId, 1, 100) = 40;
   std::vector<std::string> styles = {"Custom", "Trap", "Practical", "Coach",
                                      "Sound"};
   options->Add<ChoiceOption>(kStyleId, styles) = "Custom";
