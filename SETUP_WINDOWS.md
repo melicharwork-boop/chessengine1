@@ -37,6 +37,8 @@ To install somewhere else, drag a folder onto the `.bat` file, or run `Install-o
 | **3** Download more networks | Other Maia-3 sizes (5M is faster, 79M is slightly more accurate and 2.4 times slower) and other Lc0 networks, from the strongest (BT4) to the fastest (T1 256x10). After a download it asks whether the engine should use it. **D** deletes one you no longer need. |
 | **4** Show what is installed | Versions, networks and which ones are in use, and whether a newer engine build exists. |
 
+**Downloading the NVIDIA runtime yourself.** It is the one big file (about 1.2 GB). When the manager gets to it, press **M** instead of **D**: it shows the link (and copies it to the clipboard) so you can use a download manager. Save `cuda-runtime-windows-x64.zip`, without renaming it, in your Downloads folder or in `C:\chess\engine\downloads`, and press a key. The manager checks the file and installs it. Interrupted downloads in the manager itself also resume where they stopped.
+
 The manager downloads its own newest version each time you open it, so new menu features arrive automatically.
 
 The default settings are: style **Practical**, both ratings **2100**, Maia-3 23M, and Stockfish threads from your CPU's size. Ratings are **Lichess** ratings, which Maia uses. As a rough guide, FIDE 1800 to 2400 is about Lichess 2000 to 2500.

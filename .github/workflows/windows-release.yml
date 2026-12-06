@@ -164,6 +164,8 @@ jobs:
           # Version labels the setup script compares to decide what to upgrade
           $runtimeId = "cuda-$env:CUDA_VERSION+cudnn-$cudnnVersion"
           Set-Content dist\runtime-id.txt $runtimeId -NoNewline
+          # Also inside the zip, so the manager can check a copy downloaded by hand
+          Set-Content "$runtime\runtime-id.txt" $runtimeId -NoNewline
           Write-Host "Runtime: $runtimeId"
 
           7z a -tzip -mx=7 dist\lc0-human-windows-x64.zip ".\$engine\*" | Out-Null
