@@ -107,34 +107,52 @@ function Get-Json([string]$Url) {
     return Invoke-RestMethod -Uri $Url -Headers $ApiHeaders -UseBasicParsing
 }
 
-# Downloads a file, with a progress bar and retries, and checks its SHA-256
-# when one is given.
+# Downloads a file, with a progress bar, and checks its SHA-256 when one is
+# given. An interrupted download resumes where it stopped: the partial file
+# is kept in the install folder's "downloads" folder, also across runs.
 function Get-File([string]$Url, [string]$Destination, [string]$Sha256 = "") {
     New-Item -ItemType Directory -Force (Split-Path $Destination) | Out-Null
-    $part = "$Destination.part"
+    $partDir = Join-Path $InstallDir "downloads"
+    New-Item -ItemType Directory -Force $partDir | Out-Null
+    $part = Join-Path $partDir ((Split-Path $Destination -Leaf) + ".part")
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     $ok = $false
-    for ($attempt = 1; $attempt -le 3 -and -not $ok; $attempt++) {
+    $attempts = 20
+    for ($attempt = 1; $attempt -le $attempts -and -not $ok; $attempt++) {
         try {
             if ($curl) {
-                & $curl.Source -L --fail --retry 3 --retry-delay 5 --progress-bar -A $UserAgent -o $part $Url
-                if ($LASTEXITCODE -ne 0) { throw "curl exit code $LASTEXITCODE" }
+                $resume = @()
+                if ((Test-Path $part) -and (Get-Item $part).Length -gt 0) {
+                    $resume = @("-C", "-")
+                    if ($attempt -eq 1) { Info ("Resuming an earlier download at {0}..." -f (Format-Size (Get-Item $part).Length)) }
+                }
+                & $curl.Source -L --fail --connect-timeout 30 --speed-limit 1024 --speed-time 60 --progress-bar -A $UserAgent @resume -o $part $Url
+                $code = $LASTEXITCODE
+                # 33 or 416: the server can't resume (or the file is already
+                # complete); the checksum below decides
+                if ($code -eq 33 -or ($code -eq 22 -and $resume.Count -gt 0)) {
+                    if ($Sha256 -and (Get-FileHash $part -Algorithm SHA256).Hash -eq $Sha256.ToUpper()) { $ok = $true; break }
+                    Remove-Item $part -Force -ErrorAction SilentlyContinue
+                    throw "the server could not resume; starting over"
+                }
+                if ($code -ne 0) { throw "curl exit code $code" }
             } else {
                 Invoke-WebRequest -Uri $Url -OutFile $part -UseBasicParsing -UserAgent $UserAgent
             }
             $ok = $true
         } catch {
-            Warn "Download attempt $attempt failed: $_"
-            Remove-Item $part -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 5
+            $have = ""
+            if (Test-Path $part) { $have = " (have {0} so far)" -f (Format-Size (Get-Item $part).Length) }
+            Warn "Download interrupted$have`: $_. Retrying ($attempt of $attempts)..."
+            Start-Sleep -Seconds ([Math]::Min(60, 5 * $attempt))
         }
     }
-    if (-not $ok) { Stop-Task "Could not download $Url" }
+    if (-not $ok) { Stop-Task "Could not download $Url. Check your internet connection and choose 1 again: the download continues where it stopped." }
     if ($Sha256) {
         $actual = (Get-FileHash $part -Algorithm SHA256).Hash
         if ($actual -ne $Sha256.ToUpper()) {
             Remove-Item $part -Force
-            Stop-Task "The download of $Url was damaged (its checksum does not match). Try again."
+            Stop-Task "The download of $Url was damaged (its checksum does not match). Choose 1 again to download it afresh."
         }
     }
     Move-Item $part $Destination -Force
@@ -301,9 +319,116 @@ function Install-Maia($m) {
 function Install-Lc0Net($net) {
     $path = Join-Path $NetsDir $net.file
     Info "Downloading $($net.name), about $($net.size_mb) MB..."
-    Get-File $net.url $path
-    $State["net:" + $net.file] = $net.url
+    # The checksum (measured by GitHub when the release was built) catches a
+    # download that was cut short, which lc0 reports as "the file is truncated"
+    Get-File $net.url $path ([string]$net.sha256)
+    $State["net:" + $net.file] = [string]$net.sha256
     Save-State
+}
+
+# Whether a downloaded Lc0 network is complete. The file's checksum is
+# computed once and remembered in versions.json.
+function Test-Lc0Net($net) {
+    $path = Join-Path $NetsDir $net.file
+    if (-not (Test-Path $path)) { return $false }
+    if (-not $net.sha256) { return $true }
+    if ($State["net:" + $net.file] -eq $net.sha256) { return $true }
+    Info "Checking $($net.file)..."
+    $actual = (Get-FileHash $path -Algorithm SHA256).Hash
+    if ($actual -eq ([string]$net.sha256).ToUpper()) {
+        $State["net:" + $net.file] = [string]$net.sha256
+        Save-State
+        return $true
+    }
+    Warn "$($net.file) is incomplete or damaged; downloading it again."
+    Remove-Item $path -Force
+    $State.Remove("net:" + $net.file)
+    Save-State
+    return $false
+}
+
+# ================================================================ NVIDIA runtime by hand
+
+# The runtime zip is 1.2 GB, so it can also be downloaded with a download
+# manager or a torrent client and put in one of these folders.
+function Get-RuntimeFolders {
+    $folders = @((Join-Path $InstallDir "downloads"))
+    try {
+        $dl = (New-Object -ComObject Shell.Application).NameSpace("shell:Downloads").Self.Path
+        if ($dl) { $folders += $dl }
+    } catch { }
+    $folders += (Join-Path $env:USERPROFILE "Downloads")
+    return $folders | Select-Object -Unique
+}
+
+# Whether a zip downloaded by hand is the runtime this build needs: either
+# its checksum matches, or it holds the right DLLs and runtime label.
+function Test-RuntimeZip([string]$Zip, $Manifest) {
+    $hash = (Get-FileHash $Zip -Algorithm SHA256).Hash
+    if ($hash -eq ([string]$Manifest.runtime.sha256).ToUpper()) { return $true }
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($Zip)
+        try {
+            $names = @($archive.Entries | ForEach-Object { $_.Name })
+            foreach ($need in "cudnn64_9.dll", "cublas64_13.dll", "cublasLt64_13.dll") {
+                if ($names -notcontains $need) { Warn "$Zip has no $need"; return $false }
+            }
+            $label = $archive.Entries | Where-Object { $_.Name -eq "runtime-id.txt" } | Select-Object -First 1
+            if ($label) {
+                $reader = New-Object System.IO.StreamReader($label.Open())
+                $id = $reader.ReadToEnd().Trim()
+                $reader.Close()
+                if ($id -ne $Manifest.runtime.id) { Warn "$Zip is runtime $id, but this build needs $($Manifest.runtime.id)"; return $false }
+            }
+            # Reading every entry's data checks that the zip is complete
+            foreach ($e in $archive.Entries) { $s = $e.Open(); $s.CopyTo([System.IO.Stream]::Null); $s.Close() }
+            return $true
+        } finally { $archive.Dispose() }
+    } catch {
+        Warn "$Zip is incomplete or damaged ($($_.Exception.Message))"
+        return $false
+    }
+}
+
+function Find-RuntimeZip($Manifest) {
+    foreach ($folder in Get-RuntimeFolders) {
+        $candidate = Join-Path $folder $Manifest.runtime.file
+        if (Test-Path $candidate) {
+            Info "Found $candidate; checking it..."
+            if (Test-RuntimeZip $candidate $Manifest) {
+                Good "Using the runtime you downloaded"
+                return $candidate
+            }
+        }
+    }
+    return $null
+}
+
+function Request-RuntimeZip($Manifest) {
+    $url = $script:Assets[$Manifest.runtime.file]
+    $folder = Join-Path $InstallDir "downloads"
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    Write-Host ""
+    Write-Host "   The NVIDIA runtime is a 1.2 GB download."
+    Write-Host "   D  Download it now"
+    Write-Host "   M  I'll download it myself (download manager or torrent)"
+    $k = Read-Key "   Choose:"
+    if ($k -ne "M") { return $null }
+    Write-Host ""
+    Write-Host "   Download this file (the link is also copied to your clipboard):"
+    Write-Host "   $url" -ForegroundColor White
+    Write-Host "   and save it, without renaming, in your Downloads folder or in:"
+    Write-Host "   $folder" -ForegroundColor White
+    try { Set-Clipboard -Value $url } catch { }
+    try { Start-Process explorer.exe $folder } catch { }
+    while ($true) {
+        $k = Read-Key "   Press any key when the download has finished (0 to cancel):"
+        if ($k -eq "0") { Stop-Task "Cancelled. Choose 1 again when the runtime file is in place." }
+        $zip = Find-RuntimeZip $Manifest
+        if ($zip) { return $zip }
+        Warn "No complete $($Manifest.runtime.file) found yet in: $((Get-RuntimeFolders) -join ', ')"
+    }
 }
 
 # ================================================================ 1: install / update
@@ -373,11 +498,18 @@ function Invoke-Update {
     if ($State["runtime_id"] -eq $manifest.runtime.id -and (Test-Path (Join-Path $EngineDir "cudnn64_9.dll"))) {
         Good "Up to date ($($manifest.runtime.id))"
     } else {
-        Info "Downloading $($manifest.runtime.id), about 1.2 GB. This takes a while..."
-        $zip = Join-Path $tmp $manifest.runtime.file
-        Get-Asset $manifest.runtime.file $zip $manifest.runtime.sha256
+        $zip = Find-RuntimeZip $manifest
+        if (-not $zip -and -not $Update) {
+            $zip = Request-RuntimeZip $manifest
+        }
+        if (-not $zip) {
+            Info "Downloading $($manifest.runtime.id), about 1.2 GB. This takes a while..."
+            $zip = Join-Path $tmp $manifest.runtime.file
+            Get-Asset $manifest.runtime.file $zip $manifest.runtime.sha256
+        }
         Expand-Zip $zip $EngineDir
-        Remove-Item $zip -Force
+        Remove-Item (Join-Path $EngineDir "runtime-id.txt") -Force -ErrorAction SilentlyContinue
+        if ($zip.StartsWith($tmp)) { Remove-Item $zip -Force }
         $State["runtime_id"] = $manifest.runtime.id
         Save-State
         $changes += "NVIDIA runtime $($manifest.runtime.id)"
@@ -404,12 +536,16 @@ function Invoke-Update {
     Step "Lc0 main network"
     $net = Get-RecommendedNet $manifest
     $netPath = Join-Path $NetsDir $net.file
-    if (Test-Path $netPath) {
-        Good "$($net.name) is installed"
-    } else {
-        Install-Lc0Net $net
-        $changes += "Lc0 network $($net.name)"
-        Good "Installed $($net.name)"
+    foreach ($n in $manifest.lc0_nets) {
+        $isRecommended = $n.file -eq $net.file
+        if (-not $isRecommended -and -not (Test-Path (Join-Path $NetsDir $n.file))) { continue }
+        if (Test-Lc0Net $n) {
+            Good "$($n.name) is installed and complete"
+        } else {
+            Install-Lc0Net $n
+            $changes += "Lc0 network $($n.name)"
+            Good "Installed $($n.name)"
+        }
     }
     $previousRecommended = $State["recommended_net"]
     $State["recommended_net"] = $netPath
@@ -771,7 +907,11 @@ while ($true) {
     if (-not (Test-Path $Lc0Exe)) {
         Write-Host "Not installed yet: choose 1." -ForegroundColor Yellow
     } else {
-        Write-Host "Engine build $($State['engine_build']); style $(Get-Setting 'style'); ratings: opponent $(Get-Setting 'opponent-model-rating'), you $(Get-Setting 'opponent-model-own-rating')"
+        if (Test-Path $ConfigPath) {
+            Write-Host "Engine build $($State['engine_build']); style $(Get-Setting 'style'); ratings: opponent $(Get-Setting 'opponent-model-rating'), you $(Get-Setting 'opponent-model-own-rating')"
+        } else {
+            Write-Host "The install has not finished yet (no settings file): choose 1." -ForegroundColor Yellow
+        }
     }
     Write-Host ""
     Write-Host "   1  Install or update everything"

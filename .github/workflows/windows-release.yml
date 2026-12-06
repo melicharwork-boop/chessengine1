@@ -164,6 +164,8 @@ jobs:
           # Version labels the setup script compares to decide what to upgrade
           $runtimeId = "cuda-$env:CUDA_VERSION+cudnn-$cudnnVersion"
           Set-Content dist\runtime-id.txt $runtimeId -NoNewline
+          # Also inside the zip, so the manager can check a copy downloaded by hand
+          Set-Content "$runtime\runtime-id.txt" $runtimeId -NoNewline
           Write-Host "Runtime: $runtimeId"
 
           7z a -tzip -mx=7 dist\lc0-human-windows-x64.zip ".\$engine\*" | Out-Null
@@ -283,9 +285,50 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  nets:
+    name: Check the Lc0 networks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download, test and measure each network
+        run: |
+          # Every network the manager offers must be a complete gzip file
+          # (gzip -t checks its CRC). Its SHA-256 goes into the manifest, so
+          # the manager can tell a complete download from a cut-off one.
+          mkdir -p dist nets
+          python3 - <<'EOF'
+          import hashlib, json, subprocess, sys
+          from pathlib import Path
+          catalog = json.loads(Path("windows/downloads.json").read_text())
+          good = []
+          for net in catalog["lc0_nets"]:
+              path = Path("nets") / net["file"]
+              ok = subprocess.run(["curl", "-L", "--fail", "--retry", "5", "--retry-all-errors", "-sS", "-o", str(path), net["url"]]).returncode == 0
+              ok = ok and subprocess.run(["gzip", "-t", str(path)]).returncode == 0
+              if not ok:
+                  print(f"::{'error' if net.get('recommended') else 'warning'}::{net['file']} could not be downloaded or is not a complete gzip file")
+                  if net.get("recommended"):
+                      sys.exit(1)
+                  continue
+              h = hashlib.sha256(path.read_bytes()).hexdigest()
+              net["sha256"] = h
+              net["bytes"] = path.stat().st_size
+              net["size_mb"] = round(path.stat().st_size / 1e6)
+              print(f"{net['file']}: {net['bytes']} bytes, sha256 {h}")
+              path.unlink()
+              good.append(net)
+          Path("dist/lc0-nets.json").write_text(json.dumps(good, indent=2))
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nets
+          path: dist/lc0-nets.json
+          retention-days: 7
+
   release:
     name: Publish the release
-    needs: [engine, maia, script]
+    needs: [engine, maia, script, nets]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -326,7 +369,7 @@ jobs:
               "maia": [{"file": p.name, "id": (dist / "maia-id.txt").read_text().strip(),
                         "sha256": sha256(p)} for p in sorted(dist.glob("*.onnx"))],
               "default_maia": "maia3-23m-fp16.onnx",
-              "lc0_nets": downloads["lc0_nets"],
+              "lc0_nets": json.loads((dist / "lc0-nets.json").read_text()),
           }
           (dist / "manifest.json").write_text(json.dumps(manifest, indent=2))
           print(json.dumps(manifest, indent=2))
