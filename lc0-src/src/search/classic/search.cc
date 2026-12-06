@@ -627,6 +627,201 @@ std::string JsonString(const std::string& text) {
   }
   return out + "\"";
 }
+// Human-centered engine: ExplainMoves' look several moves ahead in the
+// search tree. Opponent nodes are where the opponent is to move; their
+// replies' Q is from the opponent's side. At this engine's nodes the line
+// follows the most searched move.
+struct DeepParams {
+  int horizon;       // Opponent turns to look at.
+  float good_q;      // A reply losing at most this Q is good.
+  float loose_q;     // The looser limit for the second survival chance.
+  float hard_share;  // A turn is hard when good replies are less likely.
+  float draw_opp;    // Draw scores for the opponent's and our moves.
+  float draw_own;
+};
+
+struct OppTurn {
+  float best = -2.0f;
+  float coverage = 0.0f;           // Probability of the searched replies.
+  EdgeAndNode best_edge;
+  std::vector<std::pair<EdgeAndNode, float>> replies;  // Searched, with loss.
+  float GoodShare(float limit) const {
+    if (coverage <= 0.0f) return 0.0f;
+    float good = 0.0f;
+    for (const auto& [e, loss] : replies) {
+      if (loss <= limit) good += e.GetP();
+    }
+    return std::min(1.0f, good / coverage);
+  }
+};
+
+std::optional<OppTurn> ReadOppTurn(const Node* node, const DeepParams& dp) {
+  if (!node || node->IsTerminal() || !node->HasChildren()) return std::nullopt;
+  OppTurn turn;
+  const uint32_t min_n = std::max<uint32_t>(2, node->GetN() / 100);
+  for (int pass = 0; pass < 2 && turn.best <= -2.0f; ++pass) {
+    for (const auto& e : node->Edges()) {
+      if (e.GetN() >= (pass == 0 ? min_n : 1u)) {
+        const float q = e.GetQ(0.0f, dp.draw_opp);
+        if (q > turn.best) {
+          turn.best = q;
+          turn.best_edge = e;
+        }
+      }
+    }
+  }
+  if (turn.best <= -2.0f) return std::nullopt;
+  for (const auto& e : node->Edges()) {
+    if (e.GetN() == 0) continue;
+    turn.replies.emplace_back(
+        e, std::max(0.0f, turn.best - e.GetQ(0.0f, dp.draw_opp)));
+    turn.coverage += e.GetP();
+  }
+  return turn;
+}
+
+EdgeAndNode MostVisited(const Node* node) {
+  EdgeAndNode best;
+  if (!node) return best;
+  for (const auto& e : node->Edges()) {
+    if (e.GetN() > 0 && (!best || e.GetN() > best.GetN())) best = e;
+  }
+  return best;
+}
+
+// Our node after the opponent's reply, if the search went on from there.
+const Node* OurTurnAfter(const EdgeAndNode& reply) {
+  const Node* ours = reply.node();
+  if (!ours || ours->IsTerminal() || !ours->HasChildren()) return nullptr;
+  return MostVisited(ours) ? ours : nullptr;
+}
+
+// The value, from our side, if the opponent plays `reply` and then the line
+// goes on by `next` for `turns_left` more opponent turns.
+template <typename Next>
+float Continue(const EdgeAndNode& reply, int turns_left, const DeepParams& dp,
+               const Next& next) {
+  const Node* ours = OurTurnAfter(reply);
+  if (!ours) return -reply.GetQ(0.0f, dp.draw_opp);
+  const EdgeAndNode mine = MostVisited(ours);
+  const float here = mine.GetQ(0.0f, dp.draw_own);
+  if (turns_left <= 0) return here;
+  const std::optional<float> deeper = next(mine.node(), turns_left);
+  return deeper ? *deeper : here;
+}
+
+// The chance that the opponent plays only replies losing at most `limit` for
+// `turns` turns, where the tree goes that deep.
+double Survival(const Node* node, int turns, float limit, const DeepParams& dp) {
+  const auto turn = ReadOppTurn(node, dp);
+  if (!turn || turn->coverage <= 0.0f) return 1.0;
+  double total = 0.0;
+  for (const auto& [e, loss] : turn->replies) {
+    if (loss > limit) continue;
+    double rest = 1.0;
+    if (turns > 1) {
+      if (const Node* ours = OurTurnAfter(e)) {
+        rest = Survival(MostVisited(ours).node(), turns - 1, limit, dp);
+      }
+    }
+    total += e.GetP() / turn->coverage * rest;
+  }
+  return std::min(1.0, total);
+}
+
+// Our value if the opponent plays its best reply for `turns` turns.
+std::optional<float> PerfectPlay(const Node* node, int turns,
+                                 const DeepParams& dp) {
+  const auto turn = ReadOppTurn(node, dp);
+  if (!turn) return std::nullopt;
+  return Continue(turn->best_edge, turns - 1, dp,
+                  [&](const Node* n, int t) { return PerfectPlay(n, t, dp); });
+}
+
+// Our value if the opponent plays only good replies, as likely as the model
+// has them, for `turns` turns.
+std::optional<float> GoodPlay(const Node* node, int turns,
+                              const DeepParams& dp) {
+  const auto turn = ReadOppTurn(node, dp);
+  if (!turn) return std::nullopt;
+  double weight = 0.0, total = 0.0;
+  for (const auto& [e, loss] : turn->replies) {
+    if (loss > dp.good_q) continue;
+    weight += e.GetP();
+    total += e.GetP() * Continue(e, turns - 1, dp, [&](const Node* n, int t) {
+               return GoodPlay(n, t, dp);
+             });
+  }
+  if (weight <= 0.0) return -turn->best;
+  return static_cast<float>(total / weight);
+}
+
+// The trap line: the opponent turn within reach where a mistake is most
+// likely, counting the chance of getting there by good replies.
+struct TrapStep {
+  Move move;
+  bool opponent;
+  float p;  // The reply's probability (opponent steps).
+};
+struct TrapFound {
+  std::vector<TrapStep> line;
+  double chance = 0.0;  // Of reaching the turn and going wrong there.
+  double reach = 0.0;
+  float error = 0.0f;   // Of going wrong once there.
+  float good = 0.0f;
+  Move mistake;
+  float mistake_p = 0.0f;
+  float mistake_loss = 0.0f;
+  bool has_mistake = false;
+};
+
+void FindTrap(const Node* node, int turns, double reach,
+              std::vector<TrapStep>* line, const DeepParams& dp,
+              TrapFound* found) {
+  const auto turn = ReadOppTurn(node, dp);
+  if (!turn || turn->coverage <= 0.0f) return;
+  const float good = turn->GoodShare(dp.good_q);
+  const double chance = reach * (1.0 - good);
+  if (chance > found->chance + 1e-9) {
+    found->line = *line;
+    found->chance = chance;
+    found->reach = reach;
+    found->error = 1.0f - good;
+    found->good = good;
+    found->has_mistake = false;
+    float best_p = -1.0f;
+    for (const auto& [e, loss] : turn->replies) {
+      if (loss > dp.good_q && e.GetP() > best_p) {
+        best_p = e.GetP();
+        found->mistake = e.GetMove();
+        found->mistake_p = e.GetP() / turn->coverage;
+        found->mistake_loss = loss;
+        found->has_mistake = true;
+      }
+    }
+  }
+  if (turns <= 1) return;
+  // Down the three likeliest good replies.
+  std::vector<std::pair<EdgeAndNode, float>> good_replies;
+  for (const auto& r : turn->replies) {
+    if (r.second <= dp.good_q) good_replies.push_back(r);
+  }
+  std::sort(good_replies.begin(), good_replies.end(),
+            [](const auto& a, const auto& b) {
+              return a.first.GetP() > b.first.GetP();
+            });
+  if (good_replies.size() > 3) good_replies.resize(3);
+  for (const auto& [e, loss] : good_replies) {
+    const Node* ours = OurTurnAfter(e);
+    if (!ours) continue;
+    const EdgeAndNode mine = MostVisited(ours);
+    const float p = e.GetP() / turn->coverage;
+    line->push_back({e.GetMove(), true, p});
+    line->push_back({mine.GetMove(), false, 0.0f});
+    FindTrap(mine.node(), turns - 1, reach * p, line, dp, found);
+    line->resize(line->size() - 2);
+  }
+}
 }  // namespace
 
 // Human-centered engine: ExplainMoves. For each root move, what went into its
@@ -675,6 +870,20 @@ void Search::SendExplanation() {
     std::optional<int> sf;
     bool dropped = false;
     std::vector<Reply> replies;
+    // Several moves ahead (ExplainHorizon), for the most searched moves.
+    struct MainStep {
+      Move opponent;
+      float p = 0.0f;     // The reply's probability.
+      float good = 0.0f;  // Probability of the good replies at that turn.
+      std::optional<Move> mine;
+    };
+    bool deep = false;
+    int turns_seen = 0;
+    double survival = 0.0, survival_loose = 0.0;
+    std::optional<float> perfect, good_play;
+    std::vector<MainStep> main_line;
+    std::vector<float> my_good;  // Your good-move share at your turns.
+    TrapFound trap;
   };
   std::vector<Row> rows;
   const float fpu = GetFpu(params_, root_node_, true, draw_root);
@@ -780,6 +989,68 @@ void Search::SendExplanation() {
     });
   }
 
+  // Several moves ahead, for the most searched moves: survival chances,
+  // perfect and good play, the most likely line and its hard decisions,
+  // and the trap line.
+  const DeepParams dp{
+      params_.GetExplainHorizon(),
+      params_.GetExplainGoodLoss() / 50.0f,
+      params_.GetExplainLooseLoss() / 50.0f,
+      params_.GetExplainHardShare() / 100.0f,
+      draw_odd,
+      draw_root,
+  };
+  std::vector<EaseQuery> my_queries;
+  {
+    std::vector<uint32_t> visits;
+    for (const auto& row : rows) visits.push_back(row.n);
+    std::sort(visits.rbegin(), visits.rend());
+    const uint32_t cutoff = std::max<uint32_t>(
+        1, visits.size() > kEaseMoves ? visits[kEaseMoves - 1] : 0);
+    size_t index = 0;
+    for (const auto& edge : root_node_->Edges()) {
+      Row& row = rows[index++];
+      const Node* child = edge.node();
+      if (row.n < cutoff || !ReadOppTurn(child, dp)) continue;
+      row.deep = true;
+      row.survival = Survival(child, dp.horizon, dp.good_q, dp);
+      row.survival_loose = Survival(child, dp.horizon, dp.loose_q, dp);
+      row.perfect = PerfectPlay(child, dp.horizon, dp);
+      row.good_play = GoodPlay(child, dp.horizon, dp);
+      // The most likely line: the opponent's likeliest reply, then the move
+      // this engine's search likes most.
+      const Node* node = child;
+      for (int t = 0; t < dp.horizon; ++t) {
+        const auto turn = ReadOppTurn(node, dp);
+        if (!turn || turn->coverage <= 0.0f) break;
+        EdgeAndNode likely;
+        for (const auto& e : node->Edges()) {
+          if (!likely || e.GetP() > likely.GetP()) likely = e;
+        }
+        Row::MainStep step;
+        step.opponent = likely.GetMove();
+        step.p = likely.GetP();
+        step.good = turn->GoodShare(dp.good_q);
+        ++row.turns_seen;
+        const Node* ours = likely.GetN() > 0 ? OurTurnAfter(likely) : nullptr;
+        if (ours) {
+          const EdgeAndNode mine = MostVisited(ours);
+          step.mine = mine.GetMove();
+          if (player_backend_) {
+            EaseQuery query{index - 1, 0.0f, ours, GetPositionHistoryAtNode(ours), {}};
+            query.moves = query.history.Last().GetBoard().GenerateLegalMoves();
+            my_queries.push_back(std::move(query));
+          }
+          node = mine.node();
+        }
+        row.main_line.push_back(step);
+        if (!ours) break;
+      }
+      std::vector<TrapStep> line;
+      FindTrap(child, dp.horizon, 1.0, &line, dp, &row.trap);
+    }
+  }
+
   if (player_backend_) {
     std::vector<EvalPosition> positions;
     MoveList root_moves;
@@ -790,6 +1061,10 @@ void Search::SendExplanation() {
           EvalPosition{played_history_.GetPositions(), root_moves});
     }
     for (const auto& query : ease_queries) {
+      positions.push_back(
+          EvalPosition{query.history.GetPositions(), query.moves});
+    }
+    for (const auto& query : my_queries) {
       positions.push_back(
           EvalPosition{query.history.GetPositions(), query.moves});
     }
@@ -840,6 +1115,24 @@ void Search::SendExplanation() {
       for (size_t r = 0; r < rows.size(); ++r) {
         if (ease_weight[r] > 0) rows[r].ease = ease_sum[r] / ease_weight[r];
       }
+      // Your turns on the most likely line: the player model's probability
+      // on moves within the good-reply limit of the most searched move.
+      for (const auto& query : my_queries) {
+        const auto& p = results[i++].p;
+        const EdgeAndNode top = MostVisited(query.node);
+        if (!top) continue;
+        const float best = top.GetQ(0.0f, draw_root);
+        float good = 0.0f;
+        for (const auto& e : query.node->Edges()) {
+          if (e.GetN() == 0 || best - e.GetQ(0.0f, draw_root) > dp.good_q) {
+            continue;
+          }
+          for (size_t k = 0; k < query.moves.size() && k < p.size(); ++k) {
+            if (query.moves[k] == e.GetMove()) good += p[k];
+          }
+        }
+        rows[query.row].my_good.push_back(std::min(1.0f, good));
+      }
     }
   }
   for (auto& row : rows) {
@@ -878,7 +1171,60 @@ void Search::SendExplanation() {
       JsonNumber(&oss, "loss", r.loss, 4);
       oss << "}";
     }
-    oss << "]}";
+    oss << "]";
+    if (row.deep) {
+      // Moves alternate sides from the opponent's reply on.
+      oss << ",\"deep\":{\"x\":" << dp.horizon << ",\"seen\":" << row.turns_seen;
+      JsonNumber(&oss, "surv", row.survival, 4);
+      JsonNumber(&oss, "survY", row.survival_loose, 4);
+      JsonNumber(&oss, "perf", row.perfect, 4);
+      JsonNumber(&oss, "goodq", row.good_play, 4);
+      oss << ",\"main\":[";
+      for (size_t i = 0; i < row.main_line.size(); ++i) {
+        const auto& step = row.main_line[i];
+        oss << (i ? "," : "") << "{\"m\":"
+            << JsonString(name(step.opponent, !black_to_move));
+        JsonNumber(&oss, "p", step.p, 4);
+        JsonNumber(&oss, "g", step.good, 4);
+        oss << ",\"me\":"
+            << (step.mine ? JsonString(name(*step.mine, black_to_move)) : "null")
+            << "}";
+      }
+      oss << "],\"mine\":[";
+      for (size_t i = 0; i < row.my_good.size(); ++i) {
+        oss << (i ? "," : "") << std::fixed << std::setprecision(4)
+            << row.my_good[i];
+      }
+      oss << "]";
+      const TrapFound& trap = row.trap;
+      if (trap.chance > 0.0) {
+        oss << ",\"trap\":{\"line\":[";
+        for (size_t i = 0; i < trap.line.size(); ++i) {
+          const auto& step = trap.line[i];
+          oss << (i ? "," : "") << "{\"m\":"
+              << JsonString(name(step.move, step.opponent ? !black_to_move
+                                                          : black_to_move));
+          if (step.opponent) JsonNumber(&oss, "p", step.p, 4);
+          oss << "}";
+        }
+        oss << "]";
+        JsonNumber(&oss, "chance", trap.chance, 4);
+        JsonNumber(&oss, "reach", trap.reach, 4);
+        JsonNumber(&oss, "err", trap.error, 4);
+        if (trap.has_mistake) {
+          oss << ",\"mis\":{\"m\":"
+              << JsonString(name(trap.mistake, !black_to_move));
+          JsonNumber(&oss, "p", trap.mistake_p, 4);
+          JsonNumber(&oss, "loss", trap.mistake_loss, 4);
+          oss << "}";
+        }
+        oss << "}";
+      }
+      oss << "}";
+    }
+    oss << ",\"lim\":{\"good\":" << params_.GetExplainGoodLoss()
+        << ",\"loose\":" << params_.GetExplainLooseLoss()
+        << ",\"hard\":" << params_.GetExplainHardShare() << "}}";
     ThinkingInfo info;
     info.comment = oss.str();
     infos.push_back(std::move(info));

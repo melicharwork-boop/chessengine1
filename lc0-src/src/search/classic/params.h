@@ -362,6 +362,16 @@ class SearchParams : public BaseSearchParams {
   }
   // Human-centered engine: see Search::SendExplanation.
   bool GetExplainMoves() const { return options_.Get<bool>(kExplainMovesId); }
+  int GetExplainHorizon() const { return options_.Get<int>(kExplainHorizonId); }
+  int GetExplainGoodLoss() const {
+    return options_.Get<int>(kExplainGoodLossId);
+  }
+  int GetExplainLooseLoss() const {
+    return options_.Get<int>(kExplainLooseLossId);
+  }
+  int GetExplainHardShare() const {
+    return options_.Get<int>(kExplainHardShareId);
+  }
   std::string GetStyleName() const {
     return options_.Get<std::string>(kStyleId);
   }
@@ -408,6 +418,10 @@ class SearchParams : public BaseSearchParams {
   static const OptionId kStyleId;
   static const OptionId kOpponentProbabilityBackupId;
   static const OptionId kExplainMovesId;
+  static const OptionId kExplainHorizonId;
+  static const OptionId kExplainGoodLossId;
+  static const OptionId kExplainLooseLossId;
+  static const OptionId kExplainHardShareId;
 
  private:
   const int kSolidTreeThreshold;
