@@ -301,9 +301,32 @@ function Install-Maia($m) {
 function Install-Lc0Net($net) {
     $path = Join-Path $NetsDir $net.file
     Info "Downloading $($net.name), about $($net.size_mb) MB..."
-    Get-File $net.url $path
-    $State["net:" + $net.file] = $net.url
+    # The checksum (measured by GitHub when the release was built) catches a
+    # download that was cut short, which lc0 reports as "the file is truncated"
+    Get-File $net.url $path ([string]$net.sha256)
+    $State["net:" + $net.file] = [string]$net.sha256
     Save-State
+}
+
+# Whether a downloaded Lc0 network is complete. The file's checksum is
+# computed once and remembered in versions.json.
+function Test-Lc0Net($net) {
+    $path = Join-Path $NetsDir $net.file
+    if (-not (Test-Path $path)) { return $false }
+    if (-not $net.sha256) { return $true }
+    if ($State["net:" + $net.file] -eq $net.sha256) { return $true }
+    Info "Checking $($net.file)..."
+    $actual = (Get-FileHash $path -Algorithm SHA256).Hash
+    if ($actual -eq ([string]$net.sha256).ToUpper()) {
+        $State["net:" + $net.file] = [string]$net.sha256
+        Save-State
+        return $true
+    }
+    Warn "$($net.file) is incomplete or damaged; downloading it again."
+    Remove-Item $path -Force
+    $State.Remove("net:" + $net.file)
+    Save-State
+    return $false
 }
 
 # ================================================================ 1: install / update
@@ -404,12 +427,16 @@ function Invoke-Update {
     Step "Lc0 main network"
     $net = Get-RecommendedNet $manifest
     $netPath = Join-Path $NetsDir $net.file
-    if (Test-Path $netPath) {
-        Good "$($net.name) is installed"
-    } else {
-        Install-Lc0Net $net
-        $changes += "Lc0 network $($net.name)"
-        Good "Installed $($net.name)"
+    foreach ($n in $manifest.lc0_nets) {
+        $isRecommended = $n.file -eq $net.file
+        if (-not $isRecommended -and -not (Test-Path (Join-Path $NetsDir $n.file))) { continue }
+        if (Test-Lc0Net $n) {
+            Good "$($n.name) is installed and complete"
+        } else {
+            Install-Lc0Net $n
+            $changes += "Lc0 network $($n.name)"
+            Good "Installed $($n.name)"
+        }
     }
     $previousRecommended = $State["recommended_net"]
     $State["recommended_net"] = $netPath
