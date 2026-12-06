@@ -753,7 +753,9 @@ void Search::SendExplanation() {
             }
             EaseQuery query{rows.size(), reply.p, ours,
                             GetPositionHistoryAtNode(ours), {}};
-            for (const auto& e : ours->Edges()) query.moves.push_back(e.GetMove());
+            // In the order the board generates them, as the cached results
+            // the search stored are in that order, whatever order is asked.
+            query.moves = query.history.Last().GetBoard().GenerateLegalMoves();
             ease_queries.push_back(std::move(query));
             ++taken;
             break;
@@ -783,9 +785,7 @@ void Search::SendExplanation() {
     MoveList root_moves;
     const bool ask_root = !root_player_p_asked_;
     if (ask_root) {
-      for (const auto& edge : root_node_->Edges()) {
-        root_moves.push_back(edge.GetMove());
-      }
+      root_moves = played_history_.Last().GetBoard().GenerateLegalMoves();
       positions.push_back(
           EvalPosition{played_history_.GetPositions(), root_moves});
     }
@@ -814,20 +814,25 @@ void Search::SendExplanation() {
       std::vector<float> ease_weight(rows.size(), 0.0f);
       for (const auto& query : ease_queries) {
         const auto& p = results[i++].p;
+        // The yardstick is the move this engine's search likes most there
+        // (most visits): a move searched a little can look better by chance.
         float best = -2.0f;
-        const uint32_t min_n = std::max<uint32_t>(1, query.node->GetN() / 100);
+        uint32_t most = 0;
         for (const auto& e : query.node->Edges()) {
-          if (e.GetN() >= min_n) best = std::max(best, e.GetQ(0.0f, draw_root));
-        }
-        if (best <= -2.0f) continue;
-        float good = 0.0f;
-        size_t k = 0;
-        for (const auto& e : query.node->Edges()) {
-          if (k < p.size() && e.GetN() > 0 &&
-              best - e.GetQ(0.0f, draw_root) < kGoodMoveQ) {
-            good += p[k];
+          if (e.GetN() > most) {
+            most = e.GetN();
+            best = e.GetQ(0.0f, draw_root);
           }
-          ++k;
+        }
+        if (most == 0) continue;
+        float good = 0.0f;
+        for (const auto& e : query.node->Edges()) {
+          if (e.GetN() == 0 || best - e.GetQ(0.0f, draw_root) >= kGoodMoveQ) {
+            continue;
+          }
+          for (size_t k = 0; k < query.moves.size() && k < p.size(); ++k) {
+            if (query.moves[k] == e.GetMove()) good += p[k];
+          }
         }
         ease_sum[query.row] += query.weight * good;
         ease_weight[query.row] += query.weight;
