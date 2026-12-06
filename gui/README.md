@@ -18,7 +18,14 @@ The engine sends these numbers when the GUI sets `ExplainMoves` (see [HUMAN_CENT
   - **Opp. mistake:** Maia's chance that the opponent replies with a mistake (one that loses at least 10 points of winning chances).
   - **Ease:** the chance that you keep finding good moves after the opponent's likely replies.
   - **Search:** the share of the search spent on the move.
+- **Survives:** looking several opponent moves ahead, the chance that the opponent never makes a mistake.
 - **Details** for the move you click (the engine's pick by default), with the opponent's likely replies and which of them are mistakes.
+- **Looking ahead** in the details shows several things:
+  - the survival chances;
+  - your score if the opponent plays perfectly, or only good moves;
+  - the most likely line, with each side's hard decisions;
+  - the **trap line**: where the opponent is most likely to go wrong, how often the trap works, and a link that puts it on the board.
+- **Plain-language help:** italic captions under each section, "?" marks with hover explanations, and a **What do these numbers mean?** page.
 - **Hovering** over a target square on the board shows the same numbers.
 - **Engine settings:** style, both ratings, the soundness floor, the ease weight and the Maia network. They are sent to the engine right away and saved for the next start.
 

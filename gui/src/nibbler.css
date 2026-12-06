@@ -27,7 +27,7 @@ body {
 #gridder {
 	display: grid;
 	height: 100vh;
-	grid-template-columns: min-content minmax(240px, 1fr) minmax(440px, 1.25fr);
+	grid-template-columns: min-content minmax(200px, 0.8fr) minmax(520px, 1.45fr);
 	grid-template-rows: min-content min-content 1fr;
 	grid-template-areas:
 		"a b h"
@@ -460,7 +460,7 @@ span.nobr {
 
 .hce_bar {
 	display: inline-block;
-	width: 52px;
+	width: 34px;
 	height: 8px;
 	background-color: #2a2a2a;
 	border-radius: 4px;
@@ -590,3 +590,80 @@ span.nobr {
 }
 
 .hce_tt_move { font-weight: 700; color: #ffffff; }
+
+.hce_caption {
+	color: #9a9a9a;
+	font-size: 12.5px;
+	font-style: italic;
+	margin: 0.1em 0 0.4em 0;
+	line-height: 1.4;
+}
+
+.hce_q {
+	display: inline-block;
+	width: 1.15em;
+	height: 1.15em;
+	line-height: 1.15em;
+	margin-left: 0.25em;
+	border-radius: 50%;
+	background-color: #333333;
+	color: #bbbbbb;
+	font-size: 10.5px;
+	font-weight: 700;
+	font-style: normal;
+	text-align: center;
+	cursor: help;
+	vertical-align: middle;
+}
+
+.hce_q:hover { background-color: #4a90e2; color: #ffffff; }
+
+.hce_bar_surv > span { background-color: #9b7fd1; }
+
+.hce_hard {
+	display: inline-block;
+	font-size: 10px;
+	font-weight: 700;
+	text-transform: uppercase;
+	padding: 0 0.35em;
+	border-radius: 3px;
+	background-color: #d9534f;
+	color: #2a0605;
+	margin-left: 0.2em;
+}
+
+.hce_hard_me { background-color: #e0b050; color: #2a1d02; }
+
+.hce_section {
+	color: #ffffff;
+	font-weight: 600;
+	font-size: 13.5px;
+	margin-top: 0.8em;
+}
+
+.hce_deep {
+	border-top: 1px solid #2e2e2e;
+	margin-top: 0.6em;
+	padding-top: 0.2em;
+}
+
+.hce_mainline td { white-space: nowrap; }
+
+.hce_trapline {
+	font-weight: 600;
+	color: #ffffff;
+	margin: 0.2em 0 0.35em 0;
+	line-height: 1.5;
+}
+
+.hce_help_page h4 {
+	margin: 0.9em 0 0.2em 0;
+	color: #ffffff;
+	font-size: 14px;
+}
+
+.hce_help_page p {
+	margin: 0;
+	line-height: 1.5;
+	color: #cfcfcf;
+}

@@ -94,6 +94,21 @@ The pick line has these fields:
 - `why`: a sentence that explains it.
 - `style`, `ease_w`, `maxloss`: the settings in force.
 
+For the eight most searched moves, a `deep` object looks **ExplainHorizon** opponent moves ahead (default 5) through the search tree. At each opponent turn there, a reply is *good* when it loses at most **ExplainGoodLoss** points of winning chances (default 10; 1 point = 0.02 Q) against the best reply. A turn is *hard* when the good replies together are less than **ExplainHardShare** percent likely (default 40). At this engine's turns, the line follows the most searched move.
+
+| Field | Meaning |
+|---|---|
+| `x`, `seen` | the horizon, and how many opponent turns the most likely line has in the tree |
+| `surv` | the chance that the opponent plays only good replies for `x` turns, weighted by the opponent model over the searched replies, as far as the tree goes |
+| `survY` | the same with the looser **ExplainLooseLoss** limit (default 20) |
+| `perf` | our value if the opponent plays its best reply for `x` turns |
+| `goodq` | our value if the opponent plays only good replies, as likely as the model has them |
+| `main` | the most likely line: the opponent's likeliest reply `m` (probability `p`), the share of good replies there `g`, and this engine's answer `me` |
+| `mine` | at your turns on that line, the player model's probability on moves within the good limit of the most searched move |
+| `trap` | the opponent turn where reaching it by good replies, times going wrong there, is likeliest (searched down the three likeliest good replies per turn). It has the `line` to it, `chance`, `reach`, `err`, and the likeliest mistake `mis` with its probability and loss |
+
+`lim` repeats the three limits. These are measurements of the search tree, so they are only as deep and reliable as the search. They do not change the move choice yet.
+
 For these numbers the engine also loads the player model when PlayerEase is 0, and has Stockfish score the root moves when the soundness floor is off. The player model is asked once for the root, and each report for the positions after the likely replies to the eight most searched moves. Both are cached.
 
 ## Building
