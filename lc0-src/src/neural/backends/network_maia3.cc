@@ -109,7 +109,10 @@ void EncodeHistory(std::span<const Position> history, float* tokens) {
 }
 
 Ort::Env& OrtEnvironment() {
-  static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "lc0-maia3");
+  // Errors only: ONNX Runtime warns about every constant it cannot fold on
+  // the CPU, once per layer and batch size, which is harmless and floods the
+  // GUI's log.
+  static Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "lc0-maia3");
   return env;
 }
 
