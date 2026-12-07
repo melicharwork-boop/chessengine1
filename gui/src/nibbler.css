@@ -734,3 +734,39 @@ span.nobr {
 	color: #aaaaaa;
 	white-space: nowrap;
 }
+
+.deep_lines {
+	border-collapse: collapse;
+	margin: 0.3em 0 0.4em 0;
+	font-size: 12px;
+}
+
+.deep_lines th, .deep_lines td {
+	padding: 2px 8px 2px 0;
+	text-align: left;
+	white-space: nowrap;
+}
+
+.deep_lines th {
+	color: #999999;
+	font-weight: normal;
+}
+
+.deep_lines tr.deep_item {
+	cursor: pointer;
+}
+
+.deep_lines td:first-child {
+	white-space: normal;
+	min-width: 12em;
+}
+
+.pgn_merge {
+	margin: 0.6em 0 0.2em 0;
+}
+
+#pgn_merge_all {
+	color: #6cc27a;
+	cursor: pointer;
+	text-decoration: underline;
+}

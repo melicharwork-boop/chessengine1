@@ -9,11 +9,22 @@ const load = require("./load_renderer");
 (async () => {
 	const [lc0, pgnfile, outdir, nodes = "300", sfd = "10", side = "White"] = process.argv.slice(2);
 	const R = load();
-	const root = R.LoadPGNRecord(R.PreParsePGN(fs.readFileSync(pgnfile)));
+	// Several games in the file: merge them into one prep tree, as the GUI does.
+	const text = fs.readFileSync(pgnfile, "latin1");
+	const parts = text.split(/\n(?=\[Event )/).filter(x => x.trim());
+	let root;
+	if (parts.length > 1) {
+		const m = R.DeepCore.merge_games(parts.map(x => R.PreParsePGN(Buffer.from(x))), path.basename(pgnfile));
+		root = m.root;
+		console.log("merged", m.merged, "games, skipped", m.skipped);
+	} else {
+		root = R.LoadPGNRecord(R.PreParsePGN(fs.readFileSync(pgnfile)));
+	}
+	console.log("looks like prep:", R.DeepCore.looks_like_prep(root));
 	const base = JSON.parse(process.env.LC0_OPTIONS || "{}");
 	const settings = R.DeepCore.resolve_settings({side, budget: "Quick", fast_nodes: nodes, deep_mult: 2,
 		sf_fast: sfd, sf_deep: String(parseInt(sfd) + 2), compare_ratings: process.env.COMPARE || "", style: "Practical",
-		my_rating: 1900, prep_moves: 12, deepen: process.env.DEEPEN || "Along likely lines",
+		my_rating: 1900, prep_moves: process.env.PREP || 12, deepen: process.env.DEEPEN || "Along likely lines",
 		stop_below: process.env.STOP || 10, reply_max: 2, max_plies: process.env.PLIES || 4}, root);
 	console.log("settings", JSON.stringify(settings));
 	const project = R.DeepCore.new_project(root, settings);
@@ -46,7 +57,20 @@ const load = require("./load_renderer");
 		for (const j of list) console.log(`${j.label}${j.added ? " [engine line]" : ""}: ${j[field]}` +
 			(j.compare && j.compare.length ? `  [compare ${JSON.stringify(j.compare)}]` : ""));
 	}
-	const pgn = R.DeepCore.export_pgn(again, root, settings);
+	if (R.DeepCore.looks_like_prep(root)) {
+		const prep = R.DeepCore.prep_report(again, root, settings);
+		console.log(`\n==== PREP SUMMARY (compare ${JSON.stringify(prep.compare)})`);
+		console.log(`\n== lines (${prep.lines.length})`);
+		for (const l of prep.lines) console.log(`${l.name}: follows ${(l.follow * 100).toFixed(1)}% must-know ${l.must} you ok ${(l.me_ok * 100).toFixed(0)}% opp ok ${(l.opp_ok * 100).toFixed(0)}% value ${l.value} missing ${l.missing}` +
+			(l.compare ? ` compare ${JSON.stringify(l.compare)}` : ""));
+		for (const k of ["wrong", "traps", "gaps"]) {
+			console.log(`\n== ${k} (${prep[k].length})`);
+			for (const x of prep[k]) console.log(x.text + (x.compare_text ? "  [" + x.compare_text + "]" : ""));
+		}
+		console.log(`\n== must_know (${prep.must_know.length})`);
+		for (const j of prep.must_know) console.log(j.label + ": " + j.must_text);
+	}
+	const pgn = R.DeepCore.export_pgn(again, root, settings, undefined, R.DeepCore.looks_like_prep(root) ? "prep" : "game");
 	fs.writeFileSync(file.replace(/\.hca$/, " (annotated).pgn"), pgn);
 	// The export must load back as a game with the same main line.
 	const back = R.LoadPGNRecord(R.PreParsePGN(Buffer.from(pgn)));
