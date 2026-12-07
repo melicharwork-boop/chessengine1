@@ -159,8 +159,13 @@ class Search {
   // network's input marks it with IdentityPlane; false without it.
   bool EngineToMove(const PositionHistory& history) const {
     return params_.GetIdentityPlane() &&
-           history.IsBlackToMove() == played_history_.IsBlackToMove();
+           history.IsBlackToMove() == engine_is_black_;
   }
+  // Human-centered engine: the side this engine plays for (PlayerSide), and
+  // whether the opponent is to move at the root: then the opponent is to move
+  // at odd depths, counting the root as 1, rather than at even ones.
+  bool engine_is_black_ = false;
+  bool opponent_at_root_ = false;
 
   // Opponent modeling: the closer look at positions the search relies on
   // (see OpponentDeepTactics). A worker queues a position where the opponent
@@ -289,6 +294,16 @@ class Search {
   int64_t last_explanation_time_ GUARDED_BY(nodes_mutex_) = -1000000;
   // Sends the 'info string HCE' lines that ExplainMoves describes.
   void SendExplanation() REQUIRES(nodes_mutex_);
+  void SendExplanationLines() REQUIRES(nodes_mutex_);
+  // The same when the opponent is to move at the root (PlayerSide).
+  void SendOpponentTurnLines() REQUIRES(nodes_mutex_);
+  // ExplainMoves: an 'info string HCE status {json}' line, for the GUI's
+  // progress display.
+  void SendStatus(const std::string& json);
+  int64_t last_status_time_ GUARDED_BY(nodes_mutex_) = -1000000;
+  int explanations_sent_ GUARDED_BY(nodes_mutex_) = 0;
+  int64_t last_explanation_ms_ GUARDED_BY(nodes_mutex_) = 0;
+  bool explanation_failed_ GUARDED_BY(nodes_mutex_) = false;
   // The best root move by sequential halving, if it has ranked the moves yet.
   std::optional<Move> RootHalvingBest() const REQUIRES(nodes_mutex_);
   // What sequential halving ranks root moves by: the value, plus the bonus
@@ -552,13 +567,18 @@ class SearchWorker {
   // of this depth, counting the root as 1: the opponent is to move at even
   // depths, and the model is used within OpponentHorizon half-moves.
   bool OpponentModelAt(int depth) const {
-    return depth % 2 == 0 && WithinHorizon(depth);
+    return !OurDepth(depth) && WithinHorizon(depth);
+  }
+  // Whether this engine (the player) is to move at a node of this depth,
+  // counting the root as 1.
+  bool OurDepth(int depth) const {
+    return (depth % 2 == 1) != search_->opponent_at_root_;
   }
   // Human-centered engine: whether the player model predicts this engine's
   // moves at a node of this depth: where this engine is to move, below the
   // root, within OpponentHorizon, with PlayerEase on.
   bool PlayerModelAt(int depth) const {
-    return search_->player_backend_ && depth % 2 == 1 && depth > 1 &&
+    return search_->player_backend_ && OurDepth(depth) && depth > 1 &&
            WithinHorizon(depth) && params_.GetPlayerEase() > 0.0f;
   }
   // Opponent modeling: whether a node of this depth is within OpponentHorizon,

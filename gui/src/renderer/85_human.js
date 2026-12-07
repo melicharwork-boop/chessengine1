@@ -28,29 +28,105 @@ const HCE_OBJECTIVES = {
 		text: "Chosen for the best expected result against the modelled opponent."},
 };
 
-const HCE_SETTINGS = [
-	// name, label, kind, extra
-	{name: "Style", label: "Style", kind: "choice", choices: ["Trap", "Practical", "Coach", "Sound", "Custom"],
-		help: "Trap: maximise the opponent's chances to go wrong. Practical: balanced. Coach: positions where natural moves keep the advantage. Sound: stay close to Stockfish. Custom: use the two numbers below."},
-	{name: "OpponentModelOwnRating", label: "Your rating", kind: "rating",
-		help: "Lichess-style rating the engine assumes for you (FIDE 1800 to 2400 is about Lichess 2000 to 2500)."},
-	{name: "OpponentModelRating", label: "Opponent rating", kind: "rating",
-		help: "Rating of the opponent the engine plays against."},
-	{name: "SoundnessMaxLoss", label: "Soundness floor (cp)", kind: "number", min: 0, max: 10000, step: 10, custom_only: true,
-		help: "Most centipawns a move may lose against Stockfish's best. Only used with Style Custom; the presets set it themselves."},
-	{name: "PlayerEase", label: "Ease weight (0 to 1)", kind: "number", min: 0, max: 1, step: 0.05, custom_only: true,
-		help: "How much the engine assumes you play like a human of your rating. Only used with Style Custom."},
-	{name: "OpponentModelWeights", label: "Maia network", kind: "net",
-		help: "The human model. Bigger networks predict better but are slower."},
-	{name: "ExplainHorizon", label: "Look ahead (opponent moves)", kind: "number", min: 1, max: 30, step: 1,
-		help: "How many of the opponent's moves ahead the survival chance, the likely line and the trap line look. The engine only knows as far as it searched, usually 3 to 6 moves on a GPU; the panel says when a line is shorter."},
-	{name: "ExplainGoodLoss", label: "Good reply loses at most (points)", kind: "number", min: 1, max: 100, step: 1,
-		help: "A reply counts as good when it gives up at most this many points of winning chances compared with the best reply. Lichess calls 10 an inaccuracy, 20 a mistake, 30 a blunder."},
-	{name: "ExplainLooseLoss", label: "Looser limit (points)", kind: "number", min: 1, max: 100, step: 1,
-		help: "Used for the second survival chance: how often the opponent gets through without ever losing more than this."},
-	{name: "ExplainHardShare", label: "Hard decision below (%)", kind: "number", min: 1, max: 100, step: 5,
-		help: "A turn is a hard decision when the good replies together are less likely than this, by Maia at the player's rating."},
+// The settings page. Each page lists engine options; kind and range come from
+// the engine's own "option" lines unless given here. Every other option the
+// engine knows is on the last page.
+
+const HCE_SETTING_PAGES = [
+	{title: "Style & ratings",
+	intro: "What the engine aims for, and how strong it assumes you and your opponent are.",
+	settings: [
+		{name: "Style", label: "Style", kind: "choice", choices: ["Trap", "Practical", "Coach", "Sound", "Custom"],
+			help: "Trap: maximise the opponent's chances to go wrong. Practical: balanced. Coach: positions where natural moves keep the advantage. Sound: stay close to Stockfish. Custom: use your own soundness floor and ease weight."},
+		{name: "OpponentModelOwnRating", label: "Your rating", kind: "rating",
+			help: "Lichess-style rating the engine assumes for you (FIDE 1800 to 2400 is about Lichess 2000 to 2500)."},
+		{name: "OpponentModelRating", label: "Opponent rating", kind: "rating",
+			help: "Rating of the opponent the engine plays against."},
+		{name: "SoundnessMaxLoss", label: "Soundness floor (cp)", min: 0, max: 10000, step: 10, custom_only: true,
+			help: "Most centipawns a move may lose against Stockfish's best. Only used with Style Custom; the presets set it themselves."},
+		{name: "PlayerEase", label: "Ease weight (0 to 1)", kind: "number", min: 0, max: 1, step: 0.05, custom_only: true,
+			help: "How much the engine assumes you play like a human of your rating, so it prefers positions where good moves are easy to find. Only used with Style Custom."},
+	]},
+	{title: "Stockfish",
+	intro: "Before each search, Stockfish scores every legal move. Those scores fill the SF column and decide which moves are too unsound to play.",
+	settings: [
+		{name: "SoundnessDepth", label: "Stockfish depth", step: 1,
+			help: "How deep Stockfish searches when it scores the moves. Deeper is more reliable but takes longer before the analysis starts. 14 takes 1 to 3 seconds; 20 can take 10 seconds or more."},
+		{name: "SoundnessTimeMs", label: "Stockfish time limit (ms)", step: 500,
+			help: "Stockfish stops at this time even if it has not reached the depth. 2000 = 2 seconds. For deep checks raise both the depth and this limit."},
+		{name: "SoundnessMinEval", label: "Never play moves below (cp)", step: 10,
+			help: "Moves Stockfish scores below this many centipawns for you are never played (unless every move is that bad). -10000 = no limit. Example: 0 means never choose a move that Stockfish thinks is worse than equal."},
+		{name: "OpponentStockfishPath", label: "Stockfish program", kind: "text",
+			help: "Where stockfish.exe is. The installer sets it; change it only to use a different Stockfish."},
+		{name: "OpponentDeepTactics", label: "Closer look strength", kind: "number", step: 0.5,
+			help: "During the search, Stockfish also double-checks the opponent's moves in important positions, so the engine does not count on the opponent missing an obvious tactic. 0 = off, 2 = default, higher = assume the opponent spots tactics more often."},
+		{name: "OpponentDeepTacticsDepth", label: "Closer look depth", step: 1,
+			help: "Stockfish's depth for that double-check."},
+		{name: "OpponentDeepTacticsVisits", label: "Closer look after (visits)", step: 100,
+			help: "How much the engine must have searched a position before Stockfish double-checks it. Lower = more checks, slower."},
+		{name: "OpponentDeepTacticsThreads", label: "Closer look Stockfish copies", step: 1,
+			help: "How many Stockfish copies run those double-checks at once (each uses one CPU thread)."},
+	]},
+	{title: "Look-ahead stats",
+	intro: "How the trap statistics (survival, hard decisions, trap line) are counted. They only change what is shown, not which move the engine picks.",
+	settings: [
+		{name: "ExplainHorizon", label: "Look ahead (opponent moves)", step: 1,
+			help: "How many of the opponent's moves ahead the survival chance, the likely line and the trap line look. The engine only knows as far as it searched, usually 3 to 6 moves on a GPU; the panel says when a line is shorter."},
+		{name: "ExplainGoodLoss", label: "Good reply loses at most (points)", step: 1,
+			help: "A reply counts as good when it gives up at most this many points of winning chances compared with the best reply. Lichess calls 10 an inaccuracy, 20 a mistake, 30 a blunder."},
+		{name: "ExplainLooseLoss", label: "Looser limit (points)", step: 1,
+			help: "Used for the second survival chance: how often the opponent gets through without ever losing more than this."},
+		{name: "ExplainHardShare", label: "Hard decision below (%)", step: 5,
+			help: "A turn is a hard decision when the good replies together are less likely than this, by Maia at the player's rating."},
+	]},
+	{title: "Human model",
+	intro: "The Maia networks that predict how humans play, and how the engine uses them.",
+	settings: [
+		{name: "OpponentModelWeights", label: "Maia network (opponent)", kind: "net",
+			help: "The human model for the opponent. Bigger Maia-3 networks predict better but are slower: 5m fast, 23m default, 79m most accurate."},
+		{name: "PlayerModelWeights", label: "Maia network (you)", kind: "net", allow_empty: "Same as the opponent's",
+			help: "The human model for your own moves (You find it, Ease). Empty = the opponent's Maia-3 network with the ratings swapped."},
+		{name: "OpponentModelTemperature", label: "Opponent unpredictability", kind: "number", step: 0.05,
+			help: "1 = as Maia predicts. Above 1 the opponent plays more varied (less predictable) moves, below 1 sticks more to the most likely move."},
+		{name: "OpponentTactics", label: "Opponent sees quick tactics", kind: "number", step: 0.05,
+			help: "How much the modelled opponent notices one-move tactics (captures, hanging pieces). 0 = pure Maia, 0.25 = default, 1 = always sees them."},
+		{name: "OpponentEngineMix", label: "Make the opponent stronger", kind: "number", step: 0.05,
+			help: "Mixes the Lc0 network's moves into the opponent's: 0 = pure human model, 1 = plays like the engine. Useful to prepare against a stronger, better-prepared opponent."},
+		{name: "OpponentMinProbability", label: "Ignore replies below", kind: "number", step: 0.001,
+			help: "Opponent moves Maia gives less than this probability are treated as never played (0.002 = 0.2%). Higher = faster search, but rare refutations may be missed."},
+		{name: "OpponentCaution", label: "Caution", kind: "number", step: 0.05,
+			help: "How much the engine fears a plausible refutation even when Maia thinks it is unlikely. 0 = trusts the model fully; higher = safer, fewer speculative traps."},
+		{name: "OpponentHorizon", label: "Human model depth (half-moves)", step: 1,
+			help: "How many half-moves ahead the opponent is modelled as a human. Beyond that, the opponent is assumed to play like the engine."},
+		{name: "OpponentDiscount", label: "Prefer quick wins", kind: "number", step: 0.001,
+			help: "A result counts this factor less for every half-move until the game ends, so quick wins are preferred. 1 = off."},
+	]},
+	{title: "Performance",
+	intro: "Speed and memory. The defaults suit an RTX 3060 Ti; restart the GUI after changing the network or backend.",
+	settings: [
+		{name: "WeightsFile", label: "Lc0 network (main)", kind: "net", net_filter: "lc0",
+			help: "The main Lc0 network (a .pb.gz file, e.g. BT4). Not the Maia network."},
+		{name: "Threads", label: "Search threads", step: 1,
+			help: "CPU threads feeding the GPU. 2 to 4 is usually best."},
+		{name: "MinibatchSize", label: "GPU batch size", step: 16,
+			help: "Positions sent to the GPU at once. 0 = automatic."},
+		{name: "NNCacheSize", label: "Position cache", step: 100000,
+			help: "How many network results are remembered. More uses more RAM."},
+		{name: "RamLimitMb", label: "RAM limit (MB)", step: 256,
+			help: "Stop growing the search tree at this much memory. 0 = no limit."},
+		{name: "Backend", label: "GPU backend", kind: "combo",
+			help: "How Lc0 talks to the GPU. Leave it as the installer set it unless told otherwise."},
+	]},
+	{title: "Advanced", advanced: true,
+	intro: "Every other option the engine has, with the engine's own (technical) description. Change only if you know what it does.",
+	settings: []},
 ];
+
+// Options the GUI sets itself, or that make no sense to change here.
+const HCE_HIDDEN_OPTIONS = ["ExplainMoves", "MultiPV", "VerboseMoveStats", "LogLiveStats", "UCI_ShowWDL", "UCI_Chess960",
+	"UCI_ShowMovesLeft", "ScoreType", "SmartPruningFactor", "MoveOverheadMs", "ConfigFile", "Ponder", "UCI_Opponent",
+	"UCI_RatingAdv", "TreeExportFile", "TreeExportDepth", "TreeExportWidth", "TreeExportMinShare", "PerPVCounters",
+	"ContemptMode", "Contempt", "WDLCalibrationElo", "WDLEvalObjectivity", "ClearTree"];
 
 const STYLE_PRESET_VALUES = {
 	Trap: {PlayerEase: 0, SoundnessMaxLoss: 150},
@@ -96,6 +172,24 @@ function HcePawns(cp) {
 	if (Math.abs(cp) >= 20000) return cp > 0 ? "+M" : "-M";
 	let s = (cp / 100).toFixed(2);
 	return cp > 0 ? "+" + s : s;
+}
+
+function HcePrefix(d) {			// The moves before a row's look-ahead line: on the opponent's turn, their move and your answer.
+	return d.turn === "opp" && d.ans ? [d.m, d.ans] : [d.m];
+}
+
+function HceSameValue(a, b) {	// "2.000000" and "2" are the same setting.
+	if (a === b) return true;
+	let x = Number(a), y = Number(b);
+	return a !== "" && b !== "" && !Number.isNaN(x) && !Number.isNaN(y) && x === y;
+}
+
+function HceCount(n) {			// 1234567 -> "1.2M"
+	if (typeof n !== "number" || !Number.isFinite(n)) return "";
+	if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+	if (n >= 1e4) return Math.round(n / 1e3) + "k";
+	if (n >= 1e3) return (n / 1e3).toFixed(1) + "k";
+	return String(Math.round(n));
 }
 
 function HceBar(x, cls) {
@@ -150,6 +244,11 @@ let human_view_props = {
 
 		let table = node.table;
 
+		if (kind === "status") {
+			this.status(node, o);
+			return;
+		}
+
 		if (kind === "move") {
 			if (!table.hce_pending || table.hce_pending_done) {
 				table.hce_pending = {moves: Object.create(null), pick: null};
@@ -173,6 +272,177 @@ let human_view_props = {
 			table.hce_version = (table.hce_version || 0) + 1;
 			this.ever_received = true;
 		}
+	},
+
+	// Progress reports ("HCE status"): what the engine is doing before its first
+	// report and while it searches. Kept for the node being searched.
+
+	status: function(node, o) {
+		let pr = this.progress;
+		if (o.stage === "start" || !pr || pr.node_id !== node.id) {
+			pr = this.progress = {node_id: node.id, began: performance.now(), start: null, sf: null, search: null, error: null};
+		}
+		pr.updated = performance.now();
+		if (o.stage === "start") {
+			pr.start = o;
+		} else if (o.stage === "stockfish") {
+			if (o.state === "error") {
+				pr.sf = Object.assign({}, pr.sf || {}, o);
+			} else {
+				pr.sf = o;
+			}
+		} else if (o.stage === "search") {
+			pr.search = o;
+		} else if (o.stage === "error") {
+			pr.error = o.text || "Unknown error";
+		}
+		this.progress_version = (this.progress_version || 0) + 1;
+	},
+
+	progress_for: function(node) {
+		let pr = this.progress;
+		return pr && node && pr.node_id === node.id ? pr : null;
+	},
+
+	// The step list shown until the first report arrives.
+
+	progress_html: function(node) {
+		let eng = hub.engine;
+		let pr = this.progress_for(node);
+		let steps = [];
+		let step = (state, text, sub, fraction) => steps.push({state, text, sub, fraction});
+		let secs = (ms) => (ms / 1000).toFixed(1) + " s";
+
+		// 1. Engine
+
+		if (!eng.filepath) {
+			step("bad", "No engine loaded.", "Choose the human-centred lc0.exe in the Engine menu (Engine → Choose engine...). It is in C:\\chess\\engine\\engine.");
+			return this.steps_html(steps);
+		}
+		if (!eng.ever_received_uciok || !eng.ever_received_readyok) {
+			step("run", `Starting the engine (${HceEscape(path.basename(eng.filepath))})...`, "Loading the networks can take 10 to 30 seconds the first time.");
+			return this.steps_html(steps);
+		}
+		step("ok", `Engine running: ${HceEscape(eng.filepath)}`);
+
+		// 2. Does it know ExplainMoves?
+
+		if (!eng.known("ExplainMoves")) {
+			step("bad", "This engine cannot send the human-centred details.",
+				"It is an older build (or plain Lc0). Run <b>Install-or-Update-Engine.bat</b> and choose <b>1</b> (Install or update everything), then restart this program. Option 5 updates only this program, not the engine.");
+			return this.steps_html(steps);
+		}
+		step("ok", "The engine supports the human-centred details.");
+
+		// 3. Analysis running?
+
+		if (!eng.search_running.node) {
+			if (config.behaviour === "halt") {
+				step("wait", "Analysis is stopped.", "Press <b>Go</b> (Ctrl+G, or Analysis → Go) to start it.");
+			} else {
+				step("run", "Starting the analysis...");
+			}
+			return this.steps_html(steps);
+		}
+
+		if (!pr) {
+			step("run", "Waiting for the engine's first progress message...",
+				"If this stays for more than a few seconds, the engine is busy loading or stuck: check the messages at the bottom of the window (or Dev → Show logs).");
+			return this.steps_html(steps);
+		}
+
+		// 4. Models
+
+		if (pr.start) {
+			if (pr.start.opp) {
+				step("ok", "Maia opponent model loaded.");
+			} else {
+				step("bad", "No Maia opponent model: the engine is running like plain Lc0, so there is nothing human to report.",
+					"Pick a Maia network in Engine settings, or run option 1 in Install-or-Update-Engine.bat so lc0.config gets written.");
+			}
+			if (pr.start.opp && !pr.start.player) {
+				step("warn", "No player model: \"You find it\" and \"Ease\" will stay empty.");
+			}
+		}
+
+		// 5. Stockfish
+
+		let sf = pr.sf;
+		if (pr.start && !pr.start.sf) {
+			step("warn", "No Stockfish set, so the SF column and the soundness floor are off.", "Set OpponentStockfishPath in Engine settings → Soundness & Stockfish.");
+		} else if (sf) {
+			if (sf.state === "error") {
+				step("bad", "Stockfish problem: " + HceEscape(sf.text || "unknown"), "The engine goes on without Stockfish's scores.");
+			} else if (sf.state === "done") {
+				step("ok", `Stockfish checked all ${sf.moves} moves in ${secs(sf.ms)} (best ${HcePawns(sf.best)}).`);
+			} else {
+				let d = sf.depth || 0;
+				let elapsed = sf.ms + (performance.now() - pr.updated);
+				let text = d > 0
+					? `Stockfish is checking all ${sf.moves} moves: depth ${d} of ${sf.of}, ${secs(elapsed)}`
+					: `Starting Stockfish to check all ${sf.moves} moves... ${secs(elapsed)}`;
+				step("run", text, `It stops at depth ${sf.of} or after ${secs(sf.max_ms)} of thinking, whichever comes first. Change both in Engine settings → Soundness & Stockfish.`, d / Math.max(1, sf.of));
+			}
+		} else if (pr.start && pr.start.opp && pr.start.sf) {
+			step("run", "Waiting for Stockfish to start...");
+		}
+
+		// 6. Search
+
+		let se = pr.search;
+		if (se) {
+			let text = se.nodes > 0
+				? `Searching: depth ${se.depth} (deepest line ${se.seldepth}), ${HceCount(se.nodes)} positions, ${HceCount(se.nps)} per second`
+				: "Search starting: waiting for the first network results...";
+			step(se.reports > 0 ? "ok" : "run", text, se.reports > 0 ? "" : "The first report appears after about a second of searching, then every second.");
+		}
+
+		// 7. Errors
+
+		if (pr.error) {
+			step("bad", HceEscape(pr.error), "Please send a screenshot of this to Claude.");
+		}
+
+		return this.steps_html(steps);
+	},
+
+	steps_html: function(steps) {
+		let icons = {ok: "✓", run: "⟳", wait: "•", warn: "!", bad: "✗"};
+		let html = [`<div class="hce_steps">`];
+		for (let s of steps) {
+			html.push(`<div class="hce_step hce_step_${s.state}"><span class="hce_step_icon">${icons[s.state]}</span><div><div>${s.text}</div>`);
+			if (typeof s.fraction === "number") {
+				html.push(`<div class="hce_stepbar"><div style="width: ${Math.round(Math.min(1, s.fraction) * 100)}%"></div></div>`);
+			}
+			if (s.sub) html.push(`<div class="hce_step_sub">${s.sub}</div>`);
+			html.push(`</div></div>`);
+		}
+		html.push(`</div>`);
+		return html.join("");
+	},
+
+	// One line during analysis, above the table.
+
+	progress_line: function(node) {
+		let pr = this.progress_for(node);
+		if (!pr) return "";
+		let parts = [];
+		if (pr.search && pr.search.nodes > 0) {
+			parts.push(`Searching: depth ${pr.search.depth}, ${HceCount(pr.search.nodes)} positions, ${HceCount(pr.search.nps)}/s`);
+		}
+		if (pr.sf && pr.sf.state === "done") {
+			parts.push(`Stockfish checked ${pr.sf.moves} moves in ${(pr.sf.ms / 1000).toFixed(1)} s`);
+		} else if (pr.sf && pr.sf.state !== "error") {
+			parts.push(`Stockfish checking: depth ${pr.sf.depth || 0} of ${pr.sf.of}`);
+		}
+		let html = parts.length ? `<div class="hce_progress">${parts.join(" · ")}</div>` : "";
+		if (pr.sf && pr.sf.state === "error") {
+			html += `<div class="hce_error">Stockfish problem: ${HceEscape(pr.sf.text || "")}</div>`;
+		}
+		if (pr.error) {
+			html += `<div class="hce_error">${HceEscape(pr.error)}</div>`;
+		}
+		return html;
 	},
 
 	note: function(node, s) {			// Other info strings worth showing, e.g. the soundness floor.
@@ -214,6 +484,140 @@ let human_view_props = {
 			rows = kept;
 		}
 		return rows;
+	},
+
+	// ------------------------------------------------------------------------------------------
+	// Side lock: which side is the player's (PlayerSide).
+
+	player_side: function() {		// "Side to move", "White" or "Black", as sent to the engine.
+		if (config.hce_follow_flip) return config.flip ? "Black" : "White";
+		return ["White", "Black"].includes(config.hce_player_side) ? config.hce_player_side : "Side to move";
+	},
+
+	send_player_side: function() {	// At engine start; the engine forgets it on restart.
+		if (hub.engine.known("PlayerSide")) {
+			this.last_sent_side = this.player_side();
+			hub.engine.setoption("PlayerSide", this.last_sent_side);
+		}
+	},
+
+	side_changed: function() {
+		let side = this.player_side();
+		if (side === this.last_sent_side) return;
+		if (!hub.engine.ever_received_readyok || !hub.engine.known("PlayerSide")) return;
+		this.last_sent_side = side;
+		let resume = config.behaviour;
+		hub.set_uci_option("PlayerSide", side, false, false);
+		// The old reports were made for the other side.
+		CleanTree(hub.tree.root);
+		hub.tree.node.table.autopopulate(hub.tree.node);
+		if (resume && resume !== "halt") hub.set_behaviour(resume);
+		this.last_draw_key = null;
+	},
+
+	side_html: function(node) {
+		if (!hub.engine.known("PlayerSide")) return "";
+		let side = config.hce_follow_flip ? "Board" : (["White", "Black"].includes(config.hce_player_side) ? config.hce_player_side : "Side to move");
+		let html = [`<div class="hce_side">I play: `];
+		for (let [value, label] of [["Side to move", "Side to move"], ["White", "White"], ["Black", "Black"], ["Board", "Side at the bottom"]]) {
+			html.push(`<span class="hce_sidebtn${side === value ? " hce_sidebtn_on" : ""}" data-hce="side" data-side="${value}">${label}</span>`);
+		}
+		html.push(HceHelp("Which side you prepare for. White or Black: the engine always plays for that side. When it is your opponent's turn, the panel shows what they are likely to play, how often they go wrong, and your best answer. Side at the bottom: follows the board, so flipping the board (Ctrl+F) switches sides. Side to move: the engine plays for whoever is to move, as before."));
+		let effective = this.player_side();
+		if (node && effective !== "Side to move") {
+			let to_move = node.board.active === "w" ? "White" : "Black";
+			html.push(`<span class="hce_dim"> · ${to_move === effective ? "your move" : "opponent's move"}</span>`);
+		}
+		html.push(`</div>`);
+		return html.join("");
+	},
+
+	// The opponent is to move: their likely moves, and your answers.
+
+	draw_opponent_turn: function(node, html) {
+		let hce = node.table.hce;
+		let pick = hce.pick;
+		let board = node.board;
+		let any = Object.values(hce.moves)[0];
+		let lim = any && any.lim ? any.lim : {good: 10, loose: 20, hard: 40};
+		let horizon = 0;
+		for (let r of Object.values(hce.moves)) {
+			if (r.deep) horizon = r.deep.x;
+		}
+
+		html.push(`<div class="hce_status">Style <b>${HceEscape(pick.style)}</b> · ${pick.nodes} nodes</div>`);
+		html.push(this.progress_line(node));
+
+		let rows = Object.values(hce.moves);
+		rows.sort((a, b) => (b.p || 0) - (a.p || 0) || b.n - a.n);
+		if (!this.show_all) {
+			rows = rows.filter((r, i) => i < 3 || r.n > 0 || (r.p || 0) >= 0.01 || r.m === pick.sf);
+		}
+
+		let likely = hce.moves[pick.likely];
+		html.push(`<div class="hce_pick">`);
+		html.push(HceCaption(`It is your opponent's turn. These are the moves they are likely to play, according to Maia at their rating, and what each means for you.`));
+		html.push(`<div class="hce_pickline">`);
+		if (likely) html.push(`<span class="hce_chip hce_chip_pick">Most likely: ${HceEscape(this.san(board, likely.m))} (${HcePct(likely.p)}%)</span>`);
+		if (pick.sf) html.push(`<span class="hce_chip hce_chip_sf">Their best (Stockfish): ${HceEscape(this.san(board, pick.sf))}</span>`);
+		html.push(`</div>`);
+		let facts = [];
+		if (typeof pick.err === "number") facts.push(`Chance they go wrong right now (lose more than ${lim.good} points): <b>${HcePct(pick.err)}%</b>`);
+		if (typeof pick.us === "number") facts.push(`Your expected score against this opponent: <b>${HceScoreCell(pick.us)}</b>`);
+		html.push(`<div class="hce_why">${facts.join("<br>")}</div>`);
+		html.push(`</div>`);
+
+		html.push(HceCaption(`Click a row to see the position after it on the board (double-click plays it). Hover a column name for what it means.`));
+		html.push(`<table class="hce_table"><thead><tr>`);
+		html.push(`<th title="The opponent's move. SF = their best move by Stockfish.">Move</th>`);
+		html.push(`<th title="How likely a human of the OPPONENT's rating plays this move here, according to Maia.">They play<span class="hce_q">?</span></th>`);
+		html.push(`<th title="How many points of winning chances the move gives away compared with their best move (search, or Stockfish where the search did not look). Red = more than ${lim.good} points: a mistake.">Gives<span class="hce_q">?</span></th>`);
+		html.push(`<th title="Stockfish's evaluation after the move, from YOUR side, in pawns.">SF<span class="hce_q">?</span></th>`);
+		html.push(`<th title="Your expected score after the move, against the modelled opponent: 50% = even.">Your score<span class="hce_q">?</span></th>`);
+		html.push(`<th title="The answer the engine likes most for you after this move.">Answer<span class="hce_q">?</span></th>`);
+		html.push(`<th title="After the move: how likely you are to find a good answer (Maia at your rating). HIGH = easy to play for you.">Ease<span class="hce_q">?</span></th>`);
+		html.push(`<th title="After the move and your answer, looking ${horizon || "several"} more opponent moves ahead: how often the opponent gets through without a single mistake. LOW is good for you: they will probably go wrong.">Survives<span class="hce_q">?</span></th>`);
+		html.push(`<th title="On the most likely line after your answer: how many of the opponent's next moves are hard decisions (good moves together less than ${lim.hard}% likely).">Hard<span class="hce_q">?</span></th>`);
+
+		html.push(`</tr></thead><tbody>`);
+		for (let r of rows) {
+			let classes = ["hce_row"];
+			if (r.m === this.hover_move) classes.push("hce_row_hover");
+			if (r.m === this.selected_move) classes.push("hce_row_selected");
+			let marks = "";
+			if (r.m === pick.sf) marks += `<span class="hce_mark hce_mark_sf" title="Their best move by Stockfish">SF</span>`;
+			let lost = typeof r.loss === "number" ? r.loss * 50 : null;
+			let lost_cell = lost === null ? "–" : `<span class="${lost > lim.good ? "hce_bad" : ""}">${lost.toFixed(0)}</span>`;
+			let after = this.after(board, [r.m]);
+			let ans = r.ans && after ? this.san(after, r.ans) : "";
+			html.push(`<tr class="${classes.join(" ")}" data-move="${HceEscape(r.m)}">`);
+			html.push(`<td class="hce_move">${HceEscape(this.san(board, r.m))} ${marks}</td>`);
+			html.push(`<td>${HceBar(r.p, "hce_bar_own")}</td>`);
+			html.push(`<td>${lost_cell}</td>`);
+			html.push(`<td>${HcePawns(r.sf)}</td>`);
+			html.push(`<td>${HceScoreCell(r.q)}</td>`);
+			html.push(`<td>${HceEscape(ans)}</td>`);
+			html.push(`<td>${HceBar(r.ease, "hce_bar_ease")}</td>`);
+			html.push(`<td>${HceBar(r.deep ? r.deep.surv : null, "hce_bar_surv")}</td>`);
+			html.push(`<td>${r.deep ? `${r.deep.hard}/${r.deep.seen}` : ""}</td>`);
+			html.push(`</tr>`);
+		}
+		html.push(`</tbody></table>`);
+		html.push(`<div class="hce_tablefoot"><span class="hce_link" data-hce="showall">${this.show_all ? "Show fewer moves" : "Show all moves"}</span></div>`);
+
+		// The look-ahead for the hovered, selected or likeliest move.
+
+		let detail = hce.moves[this.hover_move || this.selected_move || pick.likely];
+		if (detail && detail.deep) {
+			let after = this.after(board, [detail.m]);
+			let ans = detail.ans && after ? this.san(after, detail.ans) : "?";
+			html.push(`<div class="hce_detail"><div class="hce_detail_title">If they play ${HceEscape(this.san(board, detail.m))} and you answer ${HceEscape(ans)}</div>`);
+			html.push(this.deep_html(node, detail, lim));
+			html.push(`</div>`);
+		}
+		if (node.table.hce_note) {
+			html.push(`<div class="hce_note">${HceEscape(node.table.hce_note)}</div>`);
+		}
 	},
 
 	why_text: function(node) {
@@ -279,7 +683,10 @@ let human_view_props = {
 
 		let hce = node.table.hce;
 		let key = [node.id, node.table.hce_version, this.hover_move, this.selected_move, this.show_all,
-			this.settings_open, this.help_open, node.table.hce_note, hub.engine.filepath].join("|");
+			this.settings_open, this.help_open, node.table.hce_note, hub.engine.filepath, this.progress_version,
+			hub.engine.ever_received_readyok, !!hub.engine.search_running.node, config.behaviour,
+			config.hce_player_side, config.hce_follow_flip, config.flip,
+			this.progress_for(node) && this.progress_for(node).sf && this.progress_for(node).sf.state !== "done" ? Math.floor(performance.now() / 250) : 0].join("|");
 
 		if (key === this.last_draw_key) return;
 
@@ -306,9 +713,19 @@ let human_view_props = {
 		html.push(`<div class="hce_header"><span class="hce_title">Human view</span><span>`);
 		html.push(`<span class="hce_button" data-hce="help">What do these numbers mean?</span>`);
 		html.push(`<span class="hce_button" data-hce="settings">Engine settings</span></span></div>`);
+		html.push(this.side_html(node));
 
 		if (!hce || !hce.pick) {
-			html.push(`<div class="hce_empty">${this.empty_message(node)}</div>`);
+			html.push(this.progress_html(node));
+			if (node.table.hce_note) {
+				html.push(`<div class="hce_note">${HceEscape(node.table.hce_note)}</div>`);
+			}
+			hce_panel.innerHTML = html.join("");
+			return;
+		}
+
+		if (hce.pick.turn === "opp") {
+			this.draw_opponent_turn(node, html);
 			hce_panel.innerHTML = html.join("");
 			return;
 		}
@@ -333,6 +750,7 @@ let human_view_props = {
 			html.push(`<br><span class="hce_warn">Stockfish is not scoring moves (OpponentStockfishPath is empty or Stockfish failed).</span>`);
 		}
 		html.push(`</div>`);
+		html.push(this.progress_line(node));
 
 		// Pick and why
 
@@ -404,19 +822,6 @@ let human_view_props = {
 		}
 
 		hce_panel.innerHTML = html.join("");
-	},
-
-	empty_message: function(node) {
-		if (!hub.engine.filepath) {
-			return "No engine loaded. Choose the human-centred lc0.exe in the Engine menu (Engine → Choose engine...).";
-		}
-		if (config.behaviour === "halt") {
-			return "Press <b>Go</b> (Ctrl+G or the Analysis menu) to start the analysis. The engine's reasons appear here after a second.";
-		}
-		if (this.ever_received) {
-			return "Waiting for the engine's first report on this position...";
-		}
-		return "Waiting for the engine's report... If nothing appears after a few seconds, this engine does not send the human-centred details: choose the human-centred lc0.exe and make sure an opponent model (Maia) is set.";
 	},
 
 	detail_html: function(node, d, lim) {
@@ -530,7 +935,7 @@ let human_view_props = {
 			`Your expected score if the opponent avoids every mistake for ${x} moves, choosing among the good replies as a human would.`);
 		let opp_hard = (deep.main || []).filter(s => s.g < lim.hard / 100).length;
 		let my_hard = (deep.mine || []).filter(g => g < lim.hard / 100).length;
-		row(`Hard decisions on the likely line`, `opponent ${opp_hard} of ${(deep.main || []).length}, you ${my_hard} of ${(deep.mine || []).length}`,
+		row(`Hard decisions on the likely line`, `opponent ${opp_hard} of ${(deep.main || []).length}` + ((deep.mine || []).length ? `, you ${my_hard} of ${deep.mine.length}` : ""),
 			`How many turns on the most likely line are hard: the good moves together are less than ${lim.hard}% likely for a player of that rating. You want many for the opponent and few for you.`);
 		html.push(`</div>`);
 
@@ -539,7 +944,7 @@ let human_view_props = {
 		if (Array.isArray(deep.main) && deep.main.length > 0) {
 			html.push(`<div class="hce_detail_sub">The most likely line ${HceHelp("Each row is one turn: the opponent's most likely move (and how likely it is), how likely they are to find any good move there, then your best answer and how likely you are to find a good move.")}</div>`);
 			html.push(`<table class="hce_replies hce_mainline"><tr class="hce_dim"><td></td><td>Opponent plays</td><td>Good moves likely</td><td>You answer</td><td>Good moves likely</td></tr>`);
-			let b = this.after(board, [d.m]);
+			let b = this.after(board, HcePrefix(d));
 			for (let i = 0; i < deep.main.length; i++) {
 				let st = deep.main[i];
 				if (!b) break;
@@ -571,7 +976,7 @@ let human_view_props = {
 
 		if (deep.trap) {
 			let t = deep.trap;
-			let moves = [d.m].concat(t.line.map(s => s.m));
+			let moves = HcePrefix(d).concat(t.line.map(s => s.m));
 			let sans = this.line_san(board, moves);
 			let end = this.after(board, moves);
 			html.push(`<div class="hce_detail_sub hce_section">Trap line ${HceHelp("Of all the spots in the next moves, this is where the opponent is most likely to go wrong, counting both the chance of getting there (by playing good moves) and the chance of a mistake once there.")}</div>`);
@@ -655,6 +1060,24 @@ let human_view_props = {
 			this.apply_settings();
 			return;
 		}
+		if (action === "side") {
+			let side = target.dataset.side;
+			config.hce_follow_flip = side === "Board";
+			if (side !== "Board") config.hce_player_side = side;
+			hub.save_config();
+			this.side_changed();
+			return;
+		}
+		if (action === "settings_page") {
+			this.settings_page = parseInt(target.dataset.page, 10) || 0;
+			this.draw_settings();
+			hce_panel.scrollTop = 0;
+			return;
+		}
+		if (action === "reset_settings_page") {
+			this.reset_settings_page();
+			return;
+		}
 		let tr = target.closest ? target.closest("tr.hce_row") : null;
 		if (tr) {
 			this.selected_move = tr.dataset.move;
@@ -665,7 +1088,7 @@ let human_view_props = {
 		let node = hub.tree.node;
 		let d = node.table.hce ? node.table.hce.moves[move] : null;
 		if (!d || !d.deep || !d.deep.trap) return;
-		let moves = [d.m].concat(d.deep.trap.line.map(s => s.m));
+		let moves = HcePrefix(d).concat(d.deep.trap.line.map(s => s.m));
 		this.selected_move = null;
 		this.hover_move = null;
 		for (let m of moves) {
@@ -688,10 +1111,8 @@ let human_view_props = {
 	panel_change: function(event) {
 		let target = event.target;
 		if (!this.settings_open || !target.dataset || !target.dataset.setting) return;
-		this.settings_values[target.dataset.setting] = target.value;
-		if (target.dataset.setting === "Style") {
-			this.draw_settings();
-		}
+		this.settings_values[target.dataset.setting.toLowerCase()] = target.type === "checkbox" ? String(target.checked) : target.value;
+		this.draw_settings();
 	},
 
 	// ------------------------------------------------------------------------------------------
@@ -702,16 +1123,64 @@ let human_view_props = {
 		if (filepath && engineconfig[filepath] && engineconfig[filepath].options[name] !== undefined) {
 			return String(engineconfig[filepath].options[name]);
 		}
-		let line = hub.engine.known_options ? hub.engine.known_options[name.toLowerCase()] : undefined;
-		if (typeof line !== "string") return "";
-		let m = line.match(/default (.*?)( min | max | var |$)/);
-		if (!m) return "";
-		let val = m[1].trim();
-		if (val === "<empty>") val = "";
-		return val;
+		return this.default_option(name);
 	},
 
-	nets: function() {
+	option_info: function(name) {			// The engine's "option" line, parsed.
+		let line = hub.engine.known_options ? hub.engine.known_options[name.toLowerCase()] : undefined;
+		if (typeof line !== "string") return null;
+		let info = {type: "", def: "", min: null, max: null, vars: []};
+		let m = line.match(/^type (\S+)/);
+		if (m) info.type = m[1];
+		m = line.match(/ default (.*?)( min | max | var |$)/);
+		if (m) info.def = m[1].trim() === "<empty>" ? "" : m[1].trim();
+		m = line.match(/ min (-?[\d.]+)/);
+		if (m) info.min = parseFloat(m[1]);
+		m = line.match(/ max (-?[\d.]+)/);
+		if (m) info.max = parseFloat(m[1]);
+		let parts = line.split(" var ");
+		for (let i = 1; i < parts.length; i++) info.vars.push(parts[i].trim());
+		return info;
+	},
+
+	default_option: function(name) {		// The engine's value at startup, i.e. lc0.config's.
+		let info = this.option_info(name);
+		return info ? info.def : "";
+	},
+
+	// The engine's names for its options are not the names in --help, which
+	// gives each option's technical description: "[UCI: Name ...]".
+
+	load_engine_help: function() {
+		let filepath = hub.engine.filepath;
+		if (!filepath || this.engine_help_for === filepath) return;
+		this.engine_help_for = filepath;
+		this.engine_help = Object.create(null);
+		try {
+			child_process.execFile(filepath, ["--help"], {cwd: path.dirname(filepath), timeout: 10000, windowsHide: true}, (err, stdout, stderr) => {
+				let text = String(stdout || "") + String(stderr || "");
+				text = text.replace(/\x1b\[[0-9;]*m/g, "");
+				let lines = text.split(/\r?\n/);
+				let buf = [];
+				for (let line of lines) {
+					let m = line.match(/\[UCI: (\S+)/);
+					if (m) {
+						this.engine_help[m[1]] = buf.join(" ").replace(/\s+/g, " ").trim();
+						buf = [];
+					} else if (/^\s+-/.test(line) || line.trim() === "") {
+						buf = [];
+					} else {
+						buf.push(line.trim());
+					}
+				}
+				if (this.settings_open) this.draw_settings();
+			});
+		} catch (err) {
+			// No help: the page shows options without it.
+		}
+	},
+
+	nets: function(filter) {
 		let found = [];
 		let filepath = hub.engine.filepath;
 		if (!filepath) return found;
@@ -719,9 +1188,11 @@ let human_view_props = {
 		for (let dir of dirs) {
 			try {
 				for (let f of fs.readdirSync(dir)) {
-					if (f.toLowerCase().endsWith(".onnx") || f.toLowerCase().startsWith("maia")) {
-						found.push(path.resolve(dir, f));
-					}
+					let lower = f.toLowerCase();
+					let ok = filter === "lc0"
+						? (lower.endsWith(".pb.gz") || lower.endsWith(".pb")) && !lower.startsWith("maia")
+						: lower.endsWith(".onnx") || lower.startsWith("maia");
+					if (ok) found.push(path.resolve(dir, f));
 				}
 			} catch (err) {
 				// no such folder
@@ -730,89 +1201,225 @@ let human_view_props = {
 		return found;
 	},
 
+	// Every setting of every page, the Advanced page filled from the engine.
+
+	setting_pages: function() {
+		let listed = new Set(HCE_HIDDEN_OPTIONS.map(s => s.toLowerCase()));
+		for (let page of HCE_SETTING_PAGES) {
+			for (let s of page.settings) listed.add(s.name.toLowerCase());
+		}
+		let pages = [];
+		for (let page of HCE_SETTING_PAGES) {
+			let settings = page.settings.filter(s => hub.engine.known(s.name));
+			if (page.advanced) {
+				let names = [];
+				for (let key of Object.keys(hub.engine.known_options)) {
+					if (!listed.has(key)) names.push(key);
+				}
+				names.sort();
+				for (let key of names) {
+					// known_options keys are lower case; the engine's spelling is in --help, else use the key.
+					let name = Object.keys(this.engine_help || {}).find(n => n.toLowerCase() === key) || key;
+					let info = this.option_info(key);
+					if (!info || info.type === "button") continue;
+					settings.push({name, label: name});
+				}
+			}
+			pages.push(Object.assign({}, page, {settings}));
+		}
+		return pages;
+	},
+
+	setting_kind: function(s) {
+		if (s.kind && s.kind !== "combo") return s.kind;
+		let info = this.option_info(s.name);
+		if (!info) return "text";
+		if (info.type === "check") return "check";
+		if (info.type === "combo") return "choice";
+		if (info.type === "spin") return "number";
+		if (info.type === "string" && info.def !== "" && !Number.isNaN(Number(info.def))) return "number";
+		return "text";
+	},
+
+	all_settings: function() {
+		let all = [];
+		for (let page of this.setting_pages()) all.push(...page.settings);
+		return all;
+	},
+
 	open_settings: function() {
 		if (!hub.engine.ever_received_uciok) {
 			hub.set_special_message("The engine has not started yet.", "blue");
 			return;
 		}
+		this.load_engine_help();
 		this.settings_values = {};
-		for (let s of HCE_SETTINGS) {
+		for (let s of this.all_settings()) {
 			let v = this.current_option(s.name);
-			if (s.kind === "rating" || s.kind === "number") {
+			let kind = this.setting_kind(s);
+			if (kind === "rating" || kind === "number") {
 				let n = parseFloat(v);
-				v = Number.isNaN(n) ? "" : String(s.kind === "rating" ? Math.round(n) : n);
+				v = Number.isNaN(n) ? "" : String(kind === "rating" ? Math.round(n) : n);
 			}
-			this.settings_values[s.name] = v;
+			this.settings_values[s.name.toLowerCase()] = v;
 		}
 		this.settings_original = Object.assign({}, this.settings_values);
+		if (typeof this.settings_page !== "number") this.settings_page = 0;
 		this.settings_open = true;
 		this.last_draw_key = null;
 		this.draw_settings();
 	},
 
+	setting_html: function(s, vals, custom) {
+		let key = s.name.toLowerCase();
+		let v = vals[key] === undefined ? "" : vals[key];
+		let kind = this.setting_kind(s);
+		let info = this.option_info(s.name) || {};
+		let disabled = s.custom_only && !custom;
+		if (disabled && STYLE_PRESET_VALUES[vals.style]) {
+			v = String(STYLE_PRESET_VALUES[vals.style][s.name]);
+		}
+		let changed = vals[key] !== this.settings_original[key];
+		let html = [];
+		html.push(`<label class="hce_setting${disabled ? " hce_disabled" : ""}${changed ? " hce_changed" : ""}"><span class="hce_setting_label">${HceEscape(s.label)}</span>`);
+		let dis = disabled ? " disabled" : "";
+		let attr = `data-setting="${HceEscape(s.name)}"${dis}`;
+		if (kind === "choice") {
+			let choices = s.choices || info.vars || [];
+			if (v && !choices.includes(v)) choices = [v].concat(choices);
+			html.push(`<select ${attr}>`);
+			for (let ch of choices) {
+				html.push(`<option value="${HceEscape(ch)}"${ch === v ? " selected" : ""}>${HceEscape(ch)}</option>`);
+			}
+			html.push(`</select>`);
+		} else if (kind === "check") {
+			html.push(`<input type="checkbox" ${attr}${v === "true" ? " checked" : ""}>`);
+		} else if (kind === "rating") {
+			html.push(`<input type="number" min="600" max="2900" step="50" ${attr} value="${HceEscape(v)}">`);
+		} else if (kind === "number") {
+			let min = typeof s.min === "number" ? s.min : info.min;
+			let max = typeof s.max === "number" ? s.max : info.max;
+			let range = (typeof min === "number" ? ` min="${min}"` : "") + (typeof max === "number" ? ` max="${max}"` : "");
+			html.push(`<input type="number"${range} step="${s.step || "any"}" ${attr} value="${HceEscape(v)}">`);
+		} else if (kind === "net") {
+			let nets = this.nets(s.net_filter);
+			if (v && !nets.includes(v)) nets.unshift(v);
+			html.push(`<select ${attr}>`);
+			if (s.allow_empty) {
+				html.push(`<option value=""${v === "" ? " selected" : ""}>${HceEscape(s.allow_empty)}</option>`);
+			}
+			for (let n of nets) {
+				html.push(`<option value="${HceEscape(n)}"${n === v ? " selected" : ""}>${HceEscape(path.basename(n))}</option>`);
+			}
+			html.push(`</select>`);
+		} else {
+			html.push(`<input type="text" class="hce_text" ${attr} value="${HceEscape(v)}">`);
+		}
+		let help = s.help || "";
+		let tech = this.engine_help ? this.engine_help[s.name] : "";
+		let def = this.default_option(s.name);
+		let extra = [];
+		if (def !== "" && !HceSameValue(def, v)) extra.push(`lc0.config / default: ${HceEscape(def)}`);
+		if (typeof info.min === "number" && typeof info.max === "number" && kind === "number") extra.push(`range ${info.min} to ${info.max}`);
+		html.push(`<span class="hce_help">${help ? help + " " : ""}`);
+		if (!help && tech) html.push(HceEscape(tech) + " ");
+		if (extra.length) html.push(`<span class="hce_dim">(${extra.join(", ")})</span>`);
+		if (help && tech) html.push(` <span class="hce_q" title="${HceEscape(s.name + ": " + tech)}">?</span>`);
+		html.push(`</span></label>`);
+		return html.join("");
+	},
+
 	draw_settings: function() {
 		let vals = this.settings_values;
-		let custom = vals.Style === "Custom";
+		let custom = vals.style === "Custom";
+		let pages = this.setting_pages();
+		if (this.settings_page >= pages.length) this.settings_page = 0;
+		let page = pages[this.settings_page];
 		let html = [];
 		html.push(`<div class="hce_header"><span class="hce_title">Engine settings</span></div>`);
-		html.push(`<div class="hce_settings">`);
-		for (let s of HCE_SETTINGS) {
-			let v = vals[s.name] === undefined ? "" : vals[s.name];
-			let disabled = s.custom_only && !custom;
-			if (disabled && STYLE_PRESET_VALUES[vals.Style]) {
-				v = String(STYLE_PRESET_VALUES[vals.Style][s.name]);
-			}
-			html.push(`<label class="hce_setting${disabled ? " hce_disabled" : ""}"><span class="hce_setting_label">${s.label}</span>`);
-			if (s.kind === "choice") {
-				html.push(`<select data-setting="${s.name}">`);
-				for (let c of s.choices) {
-					html.push(`<option value="${c}"${c === v ? " selected" : ""}>${c}</option>`);
-				}
-				html.push(`</select>`);
-			} else if (s.kind === "rating") {
-				html.push(`<input type="number" min="600" max="2900" step="50" data-setting="${s.name}" value="${HceEscape(v)}">`);
-			} else if (s.kind === "number") {
-				html.push(`<input type="number" min="${s.min}" max="${s.max}" step="${s.step}" data-setting="${s.name}" value="${HceEscape(v)}"${disabled ? " disabled" : ""}>`);
-			} else if (s.kind === "net") {
-				let nets = this.nets();
-				if (v && !nets.includes(v)) nets.unshift(v);
-				html.push(`<select data-setting="${s.name}">`);
-				for (let n of nets) {
-					html.push(`<option value="${HceEscape(n)}"${n === v ? " selected" : ""}>${HceEscape(path.basename(n))}</option>`);
-				}
-				html.push(`</select>`);
-			}
-			html.push(`<span class="hce_help">${s.help}</span></label>`);
-		}
-		html.push(`<div class="hce_settings_buttons"><span class="hce_button hce_button_primary" data-hce="apply_settings">Apply</span>`);
-		html.push(`<span class="hce_button" data-hce="close_settings">Cancel</span></div>`);
-		html.push(`<div class="hce_dim">Saved for this engine and sent to it each time it starts. The engine's own defaults are in lc0.config (install menu, option 2).</div>`);
+		html.push(`<div class="hce_tabs">`);
+		pages.forEach((pg, i) => {
+			let n = pg.settings.filter(s => vals[s.name.toLowerCase()] !== this.settings_original[s.name.toLowerCase()]).length;
+			html.push(`<span class="hce_tab${i === this.settings_page ? " hce_tab_on" : ""}" data-hce="settings_page" data-page="${i}">${HceEscape(pg.title)}${n ? ` <b>(${n})</b>` : ""}</span>`);
+		});
 		html.push(`</div>`);
+		html.push(`<div class="hce_settings">`);
+		html.push(`<div class="hce_caption">${page.intro}</div>`);
+		if (page.settings.length === 0) {
+			html.push(`<div class="hce_dim">This engine has none of these options.</div>`);
+		}
+		for (let s of page.settings) {
+			html.push(this.setting_html(s, vals, custom));
+		}
+		html.push(`<div class="hce_settings_buttons"><span class="hce_button hce_button_primary" data-hce="apply_settings">Save and restart analysis</span>`);
+		html.push(`<span class="hce_button" data-hce="close_settings">Cancel</span>`);
+		html.push(`<span class="hce_button" data-hce="reset_settings_page">Reset this page to lc0.config</span></div>`);
+		html.push(`<div class="hce_dim">Changed settings are saved for this engine and sent to it each time it starts. Changes on several pages are saved together. The engine's own defaults are in lc0.config (install menu, option 2).</div>`);
+		html.push(`</div>`);
+		let scroll = hce_panel.scrollTop;
 		hce_panel.innerHTML = html.join("");
+		hce_panel.scrollTop = scroll;
+	},
+
+	reset_settings_page: function() {
+		let page = this.setting_pages()[this.settings_page];
+		if (!page) return;
+		for (let s of page.settings) {
+			let v = this.default_option(s.name);
+			let kind = this.setting_kind(s);
+			if (kind === "rating" || kind === "number") {
+				let n = parseFloat(v);
+				v = Number.isNaN(n) ? "" : String(kind === "rating" ? Math.round(n) : n);
+			}
+			this.settings_values[s.name.toLowerCase()] = v;
+			this.settings_reset = this.settings_reset || new Set();
+			this.settings_reset.add(s.name.toLowerCase());
+		}
+		this.draw_settings();
 	},
 
 	apply_settings: function() {
 		let changed = [];
-		for (let s of HCE_SETTINGS) {
-			let v = this.settings_values[s.name];
-			if (v === undefined || v === this.settings_original[s.name]) continue;
-			if (s.custom_only && this.settings_values.Style !== "Custom") continue;
-			if (s.kind === "rating" || s.kind === "number") {
+		let restart_needed = false;
+		let filepath = hub.engine.filepath;
+		for (let s of this.all_settings()) {
+			let key = s.name.toLowerCase();
+			let v = this.settings_values[key];
+			let reset = this.settings_reset && this.settings_reset.has(key);
+			if (reset && v === this.default_option(s.name)) {
+				// Back to lc0.config: forget the saved value, and send the default.
+				if (engineconfig[filepath] && engineconfig[filepath].options[s.name] !== undefined) {
+					delete engineconfig[filepath].options[s.name];
+					hub.engine.setoption(s.name, v);
+					changed.push([s.name, v]);
+				}
+				continue;
+			}
+			if (v === undefined || v === this.settings_original[key]) continue;
+			if (s.custom_only && this.settings_values.style !== "Custom") continue;
+			let kind = this.setting_kind(s);
+			if (kind === "rating" || kind === "number") {
 				let n = parseFloat(v);
 				if (Number.isNaN(n)) continue;
 				v = String(n);
 			}
 			changed.push([s.name, v]);
+			if (["WeightsFile", "Backend", "BackendOptions", "Threads"].includes(s.name)) restart_needed = true;
 		}
+		this.settings_reset = null;
 		let resume = config.behaviour;
 		for (let [name, v] of changed) {
+			if (engineconfig[filepath] && engineconfig[filepath].options[name] === undefined && HceSameValue(v, this.default_option(name))) continue;
 			hub.set_uci_option(name, v, true, false);
 		}
 		hub.save_engineconfig();
 		this.settings_open = false;
 		this.last_draw_key = null;
 		if (changed.length > 0) {
-			hub.set_special_message(`Engine settings applied: ${changed.map(c => c[0]).join(", ")}`, "blue");
+			hub.set_special_message(`Engine settings saved: ${changed.map(c => c[0]).join(", ")}`, "blue", 5000);
+			if (restart_needed) {
+				hub.restart_engine();
+			}
 			// The old explanations no longer match the settings.
 			CleanTree(hub.tree.root);
 			hub.tree.node.table.autopopulate(hub.tree.node);
@@ -900,6 +1507,12 @@ let human_view_props = {
 			if (r.m === hce.pick.m) tags.push("engine");
 			if (r.m === hce.pick.sf) tags.push("Stockfish");
 			if (r.m === hce.pick.lc0) tags.push("Lc0 net");
+			if (r.turn === "opp") {
+				lines.push(`<div class="hce_tt_move">${HceEscape(this.san(node.board, r.m))}</div>` +
+					`<div>They play it ${HcePct(r.p)}% · gives away ${typeof r.loss === "number" ? (r.loss * 50).toFixed(0) + " points" : "–"}</div>` +
+					`<div>SF ${HcePawns(r.sf) || "–"} for you · your score ${HceScore(r.q) || "–"}%</div>`);
+				continue;
+			}
 			lines.push(`<div class="hce_tt_move">${HceEscape(this.san(node.board, r.m))}${tags.length ? " <span class='hce_dim'>(" + tags.join(", ") + ")</span>" : ""}</div>` +
 				`<div>Engine ${HceScore(r.q) || "–"}% · SF ${HcePawns(r.sf) || "–"} · Lc0 ${HceScore(r.v) || "–"}%</div>` +
 				`<div>You find it ${typeof r.own === "number" ? HcePct(r.own) + "%" : "–"} · Opp. mistake ${typeof r.err === "number" ? HcePct(r.err) + "%" : "–"} · Ease ${typeof r.ease === "number" ? HcePct(r.ease) + "%" : "–"}</div>`);

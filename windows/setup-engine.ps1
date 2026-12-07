@@ -504,6 +504,16 @@ function Invoke-GuiUpdate {
     Install-Gui $manifest
     if (-not (Test-Path $Lc0Exe)) {
         Warn "The engine is not installed yet: choose 1 in the main menu, or the GUI has no engine to run."
+    } elseif ($State["engine_build"] -ne [string]$manifest.build) {
+        # The GUI needs an engine of the same build: an older lc0.exe sends
+        # none of the details the GUI shows.
+        Warn "Your engine (build $($State["engine_build"])) is older than this GUI (build $($manifest.build)). The GUI needs the new engine to show its details."
+        $answer = Read-Key "Update the engine now too? [Y/n]"
+        if ($answer -ne "N") {
+            Invoke-Update
+            return
+        }
+        Warn "Engine not updated: choose 1 in the main menu later."
     }
     Write-Host ""
     Write-Host "Start it from the desktop or the Start menu: Human Chess GUI." -ForegroundColor Green

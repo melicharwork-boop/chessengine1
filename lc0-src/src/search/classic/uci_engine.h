@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -46,10 +47,11 @@ class UciEngine {
   // by a search `depth` half-moves deep, stopping after `max_ms` at most.
   // Scores are in centipawns for the side to move, a mate is +-10000, and a
   // move the engine did not report gets -10000. Returns nothing if the engine
-  // stopped working.
-  std::optional<std::vector<int>> Score(const std::string& fen,
-                                        const std::vector<std::string>& moves,
-                                        int depth, int max_ms);
+  // stopped working. `progress`, if given, is called with each new depth the
+  // engine reaches.
+  std::optional<std::vector<int>> Score(
+      const std::string& fen, const std::vector<std::string>& moves, int depth,
+      int max_ms, const std::function<void(int depth)>& progress = nullptr);
 
  private:
   struct Process;

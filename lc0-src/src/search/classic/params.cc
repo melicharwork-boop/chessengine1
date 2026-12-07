@@ -746,6 +746,14 @@ const OptionId SearchParams::kStyleId{
     "Sound: stay close to Stockfish's best, preferring the easier of near-equal "
     "moves (PlayerEase 0.5, SoundnessMaxLoss 20). Custom: PlayerEase and "
     "SoundnessMaxLoss as set."};
+const OptionId SearchParams::kPlayerSideId{
+    "player-side", "PlayerSide",
+    "The side this engine plays for: the player's. Side to move: whichever "
+    "side is to move at the root, as usual. White or Black: that side, also "
+    "when the other side is to move. Then the root is the opponent's turn: "
+    "the opponent model chooses its moves there, so the search follows the "
+    "moves the opponent is likely to play, and the soundness floor and root "
+    "halving are off."};
 const OptionId SearchParams::kOpponentProbabilityBackupId{
     "opponent-probability-backup", "OpponentProbabilityBackup",
     "With an opponent model, a position where the opponent is to move is "
@@ -956,6 +964,8 @@ void SearchParams::Populate(OptionsParser* options) {
   std::vector<std::string> styles = {"Custom", "Trap", "Practical", "Coach",
                                      "Sound"};
   options->Add<ChoiceOption>(kStyleId, styles) = "Custom";
+  std::vector<std::string> sides = {"Side to move", "White", "Black"};
+  options->Add<ChoiceOption>(kPlayerSideId, sides) = "Side to move";
 }
 
 BaseSearchParams::BaseSearchParams(const OptionsDict& options)

@@ -25,6 +25,8 @@ exports.defaults = {
 
 	"path": null,				// Not undefined, all normal keys should have an actual value.
 
+	"hce_player_side": "Side to move",	// Human Chess GUI: the side lock (PlayerSide): "Side to move", "White" or "Black"
+	"hce_follow_flip": false,		// Human Chess GUI: the player is the side at the bottom of the board
 	"hce_autostart": true,		// Human Chess GUI: start analysing when the GUI opens
 
 	"args_unused": null,

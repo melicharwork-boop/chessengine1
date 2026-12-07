@@ -111,6 +111,28 @@ For the eight most searched moves, a `deep` object looks **ExplainHorizon** oppo
 
 For these numbers the engine also loads the player model when PlayerEase is 0, and has Stockfish score the root moves when the soundness floor is off. The player model is asked once for the root, and each report for the positions after the likely replies to the eight most searched moves. Both are cached.
 
+**Progress reports.** With ExplainMoves the engine also sends `info string HCE status {...}` lines, so a GUI can show what it is doing before the first report:
+
+| `stage` | when | fields |
+|---|---|---|
+| `start` | at each `go` | `opp`, `player` (models loaded), `sf` (Stockfish path set), `filtered` (searchmoves or tablebase filter), `tree` (visits kept) |
+| `stockfish` | while Stockfish scores the root moves | `state` (`start`, `depth`, `done`, `error`), `moves`, `of` (SoundnessDepth), `max_ms` (SoundnessTimeMs), `ms` elapsed, `depth`, `best` (cp), `text` |
+| `search` | every 0.5 s | `nodes`, `depth`, `seldepth`, `ms`, `nps`, `reports` (explanations sent), `report_ms` (how long the last one took) |
+| `error` | an explanation failed | `text`; it is then tried again only before `bestmove` |
+
+A slow explanation (a slow player model) waits four times its own duration before the next one, so that it takes at most about a fifth of the search time.
+
+## 6. Side lock: PlayerSide (done)
+
+**PlayerSide** (`Side to move`, `White`, `Black`; default `Side to move`) fixes the side this engine plays for, the player's. With `White` or `Black`, when the other side is to move at the root, the root is the opponent's turn:
+
+- The opponent model chooses the moves at the root and at every other depth from there (the opponent is to move at odd depths, counting the root as 1). The search then spends its visits roughly as the opponent is likely to play, so `bestmove` is the opponent's likeliest move, as far as the search agrees.
+- The soundness floor does not filter the opponent's moves (Stockfish still scores them for the explanation), and root halving is off.
+- The player model is asked at the player's nodes from depth 2 on, and IdentityPlane marks the player's side.
+- ExplainMoves sends, for each opponent move, `HCE move {"turn":"opp", ...}`: `p` (the opponent model's probability), `loss` (Q lost against the opponent's best by the search, or from Stockfish's scores where unsearched), `sf`, `q` and `v` from the player's side, `ans` (the player's most searched answer) with `ans_n` (its share of visits), `ease` (the player model's mass on good answers), and, for the eight likeliest moves, `deep` as in §5 counted from the player's answer on (the moves after `m` and `ans`), with `hard`, the opponent's hard decisions on the likely line, and `mine` empty. Then `HCE pick {"turn":"opp", ...}`: `m` (most searched), `likely`, `sf` (the opponent's best by Stockfish), `err` (the chance of a move that loses more than ExplainGoodLoss, over the moves with a known loss, `known`), and `us` (the player's expected value).
+
+The `start` status reports `side` (`white`/`black`) and `turn` (`player`/`opponent`). Changing PlayerSide clears the tree.
+
 ## Building
 
 See [README.md](README.md). Upstream Lc0's meson `subprojects/` folder was missing from the fork and has been restored from Lc0 v0.32.1, so a fresh clone builds.

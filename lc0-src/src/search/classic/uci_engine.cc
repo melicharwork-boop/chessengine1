@@ -255,7 +255,7 @@ bool UciEngine::WaitFor(const std::string& prefix) {
 
 std::optional<std::vector<int>> UciEngine::Score(
     const std::string& fen, const std::vector<std::string>& moves, int depth,
-    int max_ms) {
+    int max_ms, const std::function<void(int depth)>& progress) {
   // One line per move, so that every move gets a score.
   if (!Send("setoption name MultiPV value " + std::to_string(moves.size())) ||
       !Send("position fen " + fen) ||
@@ -267,6 +267,7 @@ std::optional<std::vector<int>> UciEngine::Score(
   // later lines are deeper, so the last one for a move counts. Bounds are
   // skipped.
   std::unordered_map<std::string, int> scores;
+  int depth_reached = 0;
   std::string line;
   while (true) {
     if (!ReadLine(&line)) return std::nullopt;
@@ -277,7 +278,13 @@ std::optional<std::vector<int>> UciEngine::Score(
     int value = 0;
     bool has_score = false, bound = false;
     while (iss >> token) {
-      if (token == "score") {
+      if (token == "depth") {
+        int d = 0;
+        if ((iss >> d) && d > depth_reached) {
+          depth_reached = d;
+          if (progress) progress(d);
+        }
+      } else if (token == "score") {
         iss >> kind >> value;
         has_score = true;
       } else if (token == "lowerbound" || token == "upperbound") {
