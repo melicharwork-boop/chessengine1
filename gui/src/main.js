@@ -1050,6 +1050,38 @@ function menu_build() {
 						win.webContents.send("call", "forget_analysis");
 					}
 				},
+				{
+					type: "separator"
+				},
+				{
+					label: "Deep analysis of this game...",
+					accelerator: "CommandOrControl+Shift+D",
+					click: () => {
+						win.webContents.send("call", "deep_analysis_dialog");
+					}
+				},
+				{
+					label: "Open saved deep analysis...",
+					click: () => {
+						let files = open_dialog(win, {
+							defaultPath: path.join(electron.app.getPath("documents"), "Human Chess Analyses"),
+							properties: ["openFile"],
+							filters: [{name: "Deep analysis", extensions: ["hca"]}, {name: "All files", extensions: ["*"]}]
+						});
+						if (Array.isArray(files) && files.length > 0) {
+							win.webContents.send("call", {
+								fn: "deep_open_project",
+								args: [files[0]]
+							});
+						}
+					}
+				},
+				{
+					label: "Export deep analysis as annotated PGN",
+					click: () => {
+						win.webContents.send("call", "deep_export_pgn");
+					}
+				},
 			]
 		},
 		{

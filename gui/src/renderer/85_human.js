@@ -46,6 +46,10 @@ const HCE_SETTING_PAGES = [
 			help: "Most centipawns a move may lose against Stockfish's best. Only used with Style Custom; the presets set it themselves."},
 		{name: "PlayerEase", label: "Ease weight (0 to 1)", kind: "number", min: 0, max: 1, step: 0.05, custom_only: true,
 			help: "How much the engine assumes you play like a human of your rating, so it prefers positions where good moves are easy to find. Only used with Style Custom."},
+		{name: "PrepMoves", label: "My prep goes to move", kind: "number", min: 0, max: 300, step: 1,
+			help: "Up to this move you are assumed to know your moves, so the engine may choose lines that need a series of hard moves from you; after it, your normal ease weight applies again. 0 = off. Needs the engine from December 2026 or later."},
+		{name: "PrepPlayerEase", label: "Ease weight inside my prep", kind: "number", min: 0, max: 1, step: 0.05,
+			help: "The ease weight used up to that move. 0 = you play your prepared moves perfectly."},
 	]},
 	{title: "Stockfish",
 	intro: "Before each search, Stockfish scores every legal move. Those scores fill the SF column and decide which moves are too unsound to play.",
@@ -681,6 +685,13 @@ let human_view_props = {
 
 		if (!hce_panel || !node || node.destroyed) return;
 
+		// Human Chess GUI: the deep analysis view (86_deep.js) uses the same panel.
+		if (typeof deep_view !== "undefined" && deep_view && deep_view.is_open()) {
+			deep_view.draw(false);
+			this.last_draw_key = null;
+			return;
+		}
+
 		let hce = node.table.hce;
 		let key = [node.id, node.table.hce_version, this.hover_move, this.selected_move, this.show_all,
 			this.settings_open, this.help_open, node.table.hce_note, hub.engine.filepath, this.progress_version,
@@ -712,6 +723,7 @@ let human_view_props = {
 
 		html.push(`<div class="hce_header"><span class="hce_title">Human view</span><span>`);
 		html.push(`<span class="hce_button" data-hce="help">What do these numbers mean?</span>`);
+		html.push(`<span class="hce_button" data-hce="deep">Deep analysis</span>`);
 		html.push(`<span class="hce_button" data-hce="settings">Engine settings</span></span></div>`);
 		html.push(this.side_html(node));
 
@@ -1030,6 +1042,14 @@ let human_view_props = {
 	panel_click: function(event) {
 		let target = event.target;
 		let action = target.dataset ? target.dataset.hce : null;
+		if (action && action.startsWith("deep_") && typeof deep_view !== "undefined" && deep_view) {
+			deep_view.click(target);
+			return;
+		}
+		if (action === "deep") {
+			deep_view.open_dialog();
+			return;
+		}
 		if (action === "settings") {
 			this.open_settings();
 			return;
@@ -1110,6 +1130,10 @@ let human_view_props = {
 
 	panel_change: function(event) {
 		let target = event.target;
+		if (typeof deep_view !== "undefined" && deep_view && deep_view.is_open()) {
+			deep_view.change(target);
+			return;
+		}
 		if (!this.settings_open || !target.dataset || !target.dataset.setting) return;
 		this.settings_values[target.dataset.setting.toLowerCase()] = target.type === "checkbox" ? String(target.checked) : target.value;
 		this.draw_settings();

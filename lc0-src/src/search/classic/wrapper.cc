@@ -201,7 +201,7 @@ void ClassicSearch::UpdatePlayerModel() {
   // ExplainMoves also needs it, for the chance that you find each move.
   const bool wanted =
       opponent_backend_ &&
-      (SearchParams::PlayerEase(*options_) > 0.0f ||
+      (SearchParams::PlayerEaseAny(*options_) > 0.0f ||
        options_->Get<bool>(SearchParams::kExplainMovesId));
   const std::string weights = wanted ? PlayerModelWeights(*options_) : "";
   std::string key;

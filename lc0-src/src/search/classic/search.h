@@ -166,6 +166,8 @@ class Search {
   // at odd depths, counting the root as 1, rather than at even ones.
   bool engine_is_black_ = false;
   bool opponent_at_root_ = false;
+  // Human-centered engine: the game ply of the root position (see PrepMoves).
+  int root_game_ply_ = 0;
 
   // Opponent modeling: the closer look at positions the search relies on
   // (see OpponentDeepTactics). A worker queues a position where the opponent
@@ -579,7 +581,17 @@ class SearchWorker {
   // root, within OpponentHorizon, with PlayerEase on.
   bool PlayerModelAt(int depth) const {
     return search_->player_backend_ && OurDepth(depth) && depth > 1 &&
-           WithinHorizon(depth) && params_.GetPlayerEase() > 0.0f;
+           WithinHorizon(depth) && EaseAt(depth) > 0.0f;
+  }
+  // Human-centered engine: PlayerEase at a node of this depth, counting the
+  // root as 1: PrepPlayerEase while the position is within your preparation
+  // (its game ply is before move PrepMoves + 1), else PlayerEase.
+  float EaseAt(int depth) const {
+    const int prep = params_.GetPrepMoves();
+    if (prep > 0 && search_->root_game_ply_ + depth - 1 < 2 * prep) {
+      return params_.GetPrepPlayerEase();
+    }
+    return params_.GetPlayerEase();
   }
   // Opponent modeling: whether a node of this depth is within OpponentHorizon,
   // where values are recomputed with OpponentBestLean and OpponentCaution.

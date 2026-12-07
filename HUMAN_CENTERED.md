@@ -133,6 +133,24 @@ A slow explanation (a slow player model) waits four times its own duration befor
 
 The `start` status reports `side` (`white`/`black`) and `turn` (`player`/`opponent`). Changing PlayerSide clears the tree.
 
+## 7. Your preparation: PrepMoves (done)
+
+**PrepMoves** (default 0, off) and **PrepPlayerEase** (default 0). Up to move PrepMoves (both sides' moves of that number), your side is assumed to know its moves: in those positions the search uses PrepPlayerEase instead of PlayerEase. With the default 0 the engine may choose lines that need a series of hard moves from you while you are still in your preparation. Once a line leaves it, your normal PlayerEase (or Style) applies again.
+
+It is decided per position inside the search, from the root's game ply plus the depth, so a line that starts in your prep and leaves it is valued correctly on both sides of the boundary. The player model is loaded when either value is above 0. The `HCE pick` line reports `prep`, `prep_ease` and `in_prep` (whether the root is inside the prep).
+
+First check (CPU build, Maia-1 1900 main net, Maia-1 1500 opponent and player, PlayerEase 0.7, 3,000 nodes, after 1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6): with PrepMoves 0 the engine picked 4.O-O; with PrepMoves 10 it picked 4.d4, the sharper move, because inside the prep the ease penalty is off.
+
+## 8. Deep analysis in the GUI (step 1: game review)
+
+Design: [Deep analysis mode: design](https://claude.ai/artifact/GEJRmBoephpib6VNNucaSE). Code: `gui/src/renderer/86_deep.js`; test without a window: `gui/tests/deep_test.js`.
+
+- Analysis > Deep analysis of this game (Ctrl+Shift+D), or the Deep analysis button in the human view. A dialog asks for your side, the opponent rating (from the PGN's Elo, converted FIDE -> model scale as 2000 + (FIDE - 1800) x 5/6, or fixed), your rating, your prep depth, the style, the time budget and the thresholds, each with an explanation, plus "I want to..." recipes that set them.
+- A second engine process (the same lc0 with ExplainMoves, PlayerSide and PrepMoves set) analyses every position of the game and its variations, children before parents (end of each line first, as Lichess's fishnet does), then the critical positions again with more nodes and a deeper Stockfish, then those positions for any extra opponent ratings.
+- Results go to `Documents\Human Chess Analyses\<White> - <Black> <Date>.hca` (gzipped JSON): per position, one layer per side, ratings, style and prep depth. A new run reuses what is there and only adds what is missing or deeper. Analysis > Open saved deep analysis reopens it.
+- The report: practical-chance and Stockfish curves, counts of hard decisions and mistakes per side, and lists of your missed chances, traps you could have set, must-know moves (your likely move at your rating is worse than Stockfish's best), your hard decisions after your prep, the opponent's mistakes and the hard decisions it survived. Click an item to go to the position.
+- Analysis > Export deep analysis as annotated PGN writes the game with comments, symbols and the suggested lines, and copies it to the clipboard.
+
 ## Building
 
 See [README.md](README.md). Upstream Lc0's meson `subprojects/` folder was missing from the fork and has been restored from Lc0 v0.32.1, so a fresh clone builds.

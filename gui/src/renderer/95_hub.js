@@ -1831,6 +1831,20 @@ let hub_props = {
 		}
 	},
 
+	// Human Chess GUI: deep analysis (86_deep.js), called from the menu.
+
+	deep_analysis_dialog: function() {
+		deep_view.open_dialog();
+	},
+
+	deep_open_project: function(filepath) {
+		deep_view.open_project(filepath);
+	},
+
+	deep_export_pgn: function() {
+		deep_view.export_pgn();
+	},
+
 	load_pgn_from_string: function(s) {
 
 		if (typeof s !== "string") {

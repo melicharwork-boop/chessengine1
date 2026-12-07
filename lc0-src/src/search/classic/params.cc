@@ -737,6 +737,18 @@ const OptionId SearchParams::kPlayerEaseId{
     "before; higher values prefer positions where natural moves keep the "
     "advantage. It also steers that share of the search toward the moves "
     "the player model expects."};
+const OptionId SearchParams::kPrepMovesId{
+    "prep-moves", "PrepMoves",
+    "Your preparation: up to which move number you know the opening. In "
+    "positions up to that move (both sides' moves), PrepPlayerEase replaces "
+    "PlayerEase, so the engine may choose lines that need a series of hard "
+    "moves from you while you are still in your preparation, and uses your "
+    "normal PlayerEase once a line leaves it. Counted per position inside "
+    "the search. 0 is off."};
+const OptionId SearchParams::kPrepPlayerEaseId{
+    "prep-player-ease", "PrepPlayerEase",
+    "PlayerEase inside your preparation (see PrepMoves). 0 assumes you know "
+    "the moves there and play them perfectly."};
 const OptionId SearchParams::kStyleId{
     "style", "Style",
     "A preset for the human-centered settings. Trap: maximize the opponent's "
@@ -817,6 +829,14 @@ const StylePreset* FindStylePreset(const OptionsDict& options) {
 float SearchParams::PlayerEase(const OptionsDict& options) {
   const StylePreset* preset = FindStylePreset(options);
   return preset ? preset->player_ease : options.Get<float>(kPlayerEaseId);
+}
+
+float SearchParams::PlayerEaseAny(const OptionsDict& options) {
+  float ease = PlayerEase(options);
+  if (options.Get<int>(kPrepMovesId) > 0) {
+    ease = std::max(ease, options.Get<float>(kPrepPlayerEaseId));
+  }
+  return ease;
 }
 
 int SearchParams::SoundnessMaxLoss(const OptionsDict& options) {
@@ -955,6 +975,8 @@ void SearchParams::Populate(OptionsParser* options) {
   options->Add<IntOption>(kSoundnessDepthId, 1, 60) = 14;
   options->Add<IntOption>(kSoundnessTimeMsId, 50, 600000) = 2000;
   options->Add<FloatOption>(kPlayerEaseId, 0.0f, 1.0f) = 0.0f;
+  options->Add<IntOption>(kPrepMovesId, 0, 300) = 0;
+  options->Add<FloatOption>(kPrepPlayerEaseId, 0.0f, 1.0f) = 0.0f;
   options->Add<BoolOption>(kOpponentProbabilityBackupId) = false;
   options->Add<BoolOption>(kExplainMovesId) = false;
   options->Add<IntOption>(kExplainHorizonId, 1, 30) = 5;
