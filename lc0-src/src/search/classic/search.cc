@@ -213,6 +213,7 @@ Search::Search(const NodeTree& tree, Backend* backend,
   {
     const std::optional<bool> player_black = params_.GetPlayerIsBlack();
     engine_is_black_ = player_black.value_or(played_history_.IsBlackToMove());
+    root_game_ply_ = played_history_.Last().GetGamePly();
     opponent_at_root_ = opponent_backend_ &&
                         engine_is_black_ != played_history_.IsBlackToMove();
     if (!opponent_backend_) engine_is_black_ = played_history_.IsBlackToMove();
@@ -235,7 +236,8 @@ Search::Search(const NodeTree& tree, Backend* backend,
   if (opponent_backend_ && searchmoves_.empty() && root_move_filter_.empty()) {
     ApplySoundnessFloor();
   }
-  if (opponent_backend_ && !player_backend_ && params_.GetPlayerEase() > 0.0f) {
+  if (opponent_backend_ && !player_backend_ &&
+      params_.GetPlayerEaseAny() > 0.0f) {
     std::vector<ThinkingInfo> info(1);
     info.back().comment =
         "PlayerEase is off: set PlayerModelWeights, or use a Maia-3 (.onnx) "
@@ -1217,6 +1219,13 @@ void Search::SendOpponentTurnLines() {
     oss << ",\"style\":" << JsonString(params_.GetStyleName())
         << ",\"ease_w\":" << std::fixed << std::setprecision(2)
         << params_.GetPlayerEase()
+        << ",\"prep\":" << params_.GetPrepMoves()
+        << ",\"prep_ease\":" << params_.GetPrepPlayerEase()
+        << ",\"in_prep\":"
+        << (params_.GetPrepMoves() > 0 &&
+                    root_game_ply_ < 2 * params_.GetPrepMoves()
+                ? "true"
+                : "false")
         << ",\"maxloss\":" << params_.GetSoundnessMaxLoss()
         << ",\"player\":" << (player_backend_ ? "true" : "false")
         << ",\"nodes\":" << root_node_->GetN() << "}";
@@ -1697,6 +1706,13 @@ void Search::SendExplanationLines() {
         << ",\"style\":" << JsonString(params_.GetStyleName())
         << ",\"ease_w\":" << std::fixed << std::setprecision(2)
         << params_.GetPlayerEase()
+        << ",\"prep\":" << params_.GetPrepMoves()
+        << ",\"prep_ease\":" << params_.GetPrepPlayerEase()
+        << ",\"in_prep\":"
+        << (params_.GetPrepMoves() > 0 &&
+                    root_game_ply_ < 2 * params_.GetPrepMoves()
+                ? "true"
+                : "false")
         << ",\"maxloss\":" << params_.GetSoundnessMaxLoss()
         << ",\"player\":" << (player_backend_ ? "true" : "false")
         << ",\"nodes\":" << root_node_->GetN() << "}";
@@ -3083,7 +3099,7 @@ void SearchWorker::InitializeIteration(
                               ? search_->opponent_backend_->CreateComputation()
                               : nullptr;
   player_computation_ = search_->player_backend_ &&
-                                params_.GetPlayerEase() > 0.0f
+                                params_.GetPlayerEaseAny() > 0.0f
                             ? search_->player_backend_->CreateComputation()
                             : nullptr;
   minibatch_.clear();
@@ -4268,7 +4284,7 @@ void SearchWorker::FetchSingleNodeResult(NodeToProcess* node_to_process) {
   // toward them, so that the moves a human would play get searched.
   if (node_to_process->player_queried &&
       node_to_process->player_eval->p.size() == policy.size()) {
-    const float ease = params_.GetPlayerEase();
+    const float ease = EaseAt(node_to_process->depth);
     const std::vector<float>& player = node_to_process->player_eval->p;
     for (size_t p_idx = 0; auto& edge : node->Edges()) {
       const float player_p = std::clamp(player[p_idx], 0.0f, 1.0f);
@@ -4334,7 +4350,8 @@ void SearchWorker::DoBackupUpdateSingleNode(
                                   : 0.0f;
   const bool cautious = caution > 0.0f || caution_ahead > 0.0f;
   // Human-centered engine: see PlayerEase.
-  const float ease = player_computation_ ? params_.GetPlayerEase() : 0.0f;
+  const bool ease_any =
+      player_computation_ && params_.GetPlayerEaseAny() > 0.0f;
   const bool probability_backup =
       search_->opponent_backend_ && params_.GetOpponentProbabilityBackup();
   const bool stockfish_floor = search_->opponent_backend_ &&
@@ -4382,6 +4399,7 @@ void SearchWorker::DoBackupUpdateSingleNode(
     // best plausible reply (see OpponentCaution), more so where this engine
     // is ahead (see OpponentCautionAhead). n is at parent_depth + 1. Beyond
     // OpponentHorizon, values are averaged as in Lc0.
+    const float ease = ease_any ? EaseAt(parent_depth + 1) : 0.0f;
     if ((best_lean > 0.0f || cautious || ease > 0.0f || probability_backup) &&
         !n->IsTerminal() &&
         WithinHorizon(parent_depth + 1)) {

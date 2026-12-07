@@ -697,3 +697,34 @@ span.nobr {
 .hce_sidebtn:hover { background: #2a2a2a; }
 .hce_sidebtn_on { background: #3a5a3a; color: #fff; border-color: #5a8a5a; }
 .hce_bad { color: #e06c6c; font-weight: 600; }
+
+/* ---------------------------------------------------------------------------------------------- */
+/* Human Chess GUI: deep analysis (see renderer/86_deep.js). */
+
+.deep_game { margin: 0.4em 0 0.6em 0; color: #cccccc; }
+.deep_recipes { margin: 0.3em 0 0.6em 0; line-height: 2.1em; }
+.deep_recipe { margin-right: 0.3em; white-space: nowrap; display: inline-block; line-height: 1.4em; }
+.deep_resolved { margin: 0.2em 0 0.7em 0; color: #9fc7a8; font-size: 13px; }
+.deep_phase { margin: 0.6em 0 0.4em 0; font-weight: bold; }
+.deep_progress { width: 100%; height: 10px; margin-bottom: 0.6em; }
+.deep_track { fill: #2a2a2a; }
+.deep_fill { fill: #3a8248; }
+.deep_curve { margin: 0.5em 0 0.6em 0; }
+.deep_curve_svg { width: 100%; height: auto; background-color: #1b1b1b; border: 1px solid #2a2a2a; border-radius: 4px; }
+.deep_mid { stroke: #444444; stroke-width: 0.6; stroke-dasharray: 3 3; }
+.deep_q { fill: none; stroke: #6fcf7f; stroke-width: 1.6; }
+.deep_sf { fill: none; stroke: #4a90e2; stroke-width: 1.1; stroke-opacity: 0.8; }
+.deep_mark_me { fill: #e0b050; }
+.deep_mark_opp { fill: #6fcf7f; stroke: #141414; stroke-width: 0.8; }
+.deep_key_q { color: #6fcf7f; }
+.deep_key_sf { color: #4a90e2; }
+.deep_counts { border-collapse: collapse; margin: 0.4em 0 0.3em 0; font-size: 13px; }
+.deep_counts th, .deep_counts td { padding: 2px 10px 2px 0; text-align: left; }
+.deep_counts th { color: #999999; font-weight: normal; }
+.deep_section { margin-top: 0.9em; }
+.deep_section_title { font-weight: bold; color: #ffffff; margin-bottom: 0.15em; }
+.deep_item { padding: 0.35em 0.4em; margin: 0.2em 0; border-left: 3px solid #3a3a3a; cursor: pointer; }
+.deep_item:hover { background-color: #1f1f1f; border-left-color: #3a8248; }
+.deep_move { font-weight: bold; color: #ffffff; }
+.deep_text { color: #dddddd; }
+.deep_compare { color: #9a9a9a; font-size: 12px; margin-top: 0.15em; }
