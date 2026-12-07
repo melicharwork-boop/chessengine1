@@ -50,6 +50,10 @@ const HCE_SETTING_PAGES = [
 			help: "Up to this move you are assumed to know your moves, so the engine may choose lines that need a series of hard moves from you; after it, your normal ease weight applies again. 0 = off. Needs the engine from December 2026 or later."},
 		{name: "PrepPlayerEase", label: "Ease weight inside my prep", kind: "number", min: 0, max: 1, step: 0.05,
 			help: "The ease weight used up to that move. 0 = you play your prepared moves perfectly."},
+		{name: "WinningFloor", label: "Winning floor (cp)", kind: "number", min: 0, max: 10000, step: 50, equiv: "cp",
+			help: "When Stockfish's best move is at least this good for you, a win is a win: every move that stays at or above it counts as good enough, moves below it are never played, and the engine picks the move that keeps you above it most easily instead of a sharp line only perfect play holds. 300 = +3.00. 0 = off. Not used when you are worse. Needs the engine from December 2026 or later."},
+		{name: "WinningFloorEase", label: "Ease weight above the floor", kind: "number", min: 0, max: 1, step: 0.05,
+			help: "How much, above the winning floor, the engine counts on the moves you would likely play yourself rather than the best ones (like the ease weight, which it replaces when higher). 1 = fully."},
 	]},
 	{title: "Stockfish",
 	intro: "Before each search, Stockfish scores every legal move. Those scores fill the SF column and decide which moves are too unsound to play.",
@@ -173,7 +177,10 @@ function HceCaption(text) {
 
 function HcePawns(cp) {
 	if (typeof cp !== "number" || !Number.isFinite(cp)) return "";
-	if (Math.abs(cp) >= 20000) return cp > 0 ? "+M" : "-M";
+	if (Math.abs(cp) >= 9900) {		// Stockfish's mates: +-(10000 - N), N moves (older engines: exactly 10000).
+		let n = 10000 - Math.abs(cp);
+		return (cp > 0 ? "+M" : "-M") + (n > 0 && n < 100 ? n : "");
+	}
 	let s = (cp / 100).toFixed(2);
 	return cp > 0 ? "+" + s : s;
 }
@@ -754,7 +761,7 @@ let human_view_props = {
 
 		// Settings line
 
-		html.push(`<div class="hce_status">Style <b>${HceEscape(pick.style)}</b> · ease weight ${pick.ease_w} · floor ${pick.maxloss >= 10000 ? "off" : pick.maxloss + " cp"} · ${pick.nodes} nodes`);
+		html.push(`<div class="hce_status">Style <b>${HceEscape(pick.style)}</b> · ease weight ${pick.ease_w} · floor ${pick.maxloss >= 10000 ? "off" : pick.maxloss + " cp"}${pick.floor_on ? ` · <b>winning floor ${(pick.floor / 100).toFixed(2)} active</b> (every move staying above it counts as good)` : ""} · ${pick.nodes} nodes`);
 		if (!pick.player) {
 			html.push(`<br><span class="hce_warn">No player model loaded, so "You find it" and "Ease" are empty. Use a Maia-3 (.onnx) network or set PlayerModelWeights.</span>`);
 		}
@@ -1344,6 +1351,10 @@ let human_view_props = {
 		let tech = this.engine_help ? this.engine_help[s.name] : "";
 		let def = this.default_option(s.name);
 		let extra = [];
+		let nv = parseFloat(v);
+		if (s.equiv === "cp" && Number.isFinite(nv) && typeof DeepWin === "function") {
+			extra.push(nv > 0 && nv < 10000 ? `now ${DeepPawns(nv)} = about ${Math.round(DeepWin(nv))}% winning chance` : "now off");
+		}
 		if (def !== "" && !HceSameValue(def, v)) extra.push(`lc0.config / default: ${HceEscape(def)}`);
 		if (typeof info.min === "number" && typeof info.max === "number" && kind === "number") extra.push(`range ${info.min} to ${info.max}`);
 		html.push(`<span class="hce_help">${help ? help + " " : ""}`);
