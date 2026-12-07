@@ -926,3 +926,8 @@ span.nobr {
 	color: #999999;
 	font-weight: normal;
 }
+
+.deep_about { margin: 0.3em 0 0.5em 0; }
+.deep_dot_err { color: #e05a4f; }
+.deep_dot_me { color: #e0b050; }
+.deep_dot_opp { color: #6fcf7f; }
