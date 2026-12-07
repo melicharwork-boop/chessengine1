@@ -69,6 +69,8 @@ const load = require("./load_renderer");
 		}
 		console.log(`\n== must_know (${prep.must_know.length})`);
 		for (const j of prep.must_know) console.log(j.label + ": " + j.must_text);
+		console.log(`\n== ideas (${prep.ideas.length})`);
+		for (const x of prep.ideas) console.log(`${x.label}!? [expected ${x.score.toFixed(3)}]: ${x.text}` + (x.compare_text ? "  [" + x.compare_text + "]" : ""));
 	}
 	const pgn = R.DeepCore.export_pgn(again, root, settings, undefined, R.DeepCore.looks_like_prep(root) ? "prep" : "game");
 	fs.writeFileSync(file.replace(/\.hca$/, " (annotated).pgn"), pgn);

@@ -192,6 +192,18 @@ Design: [Deep analysis mode: design](https://claude.ai/artifact/GEJRmBoephpib6VN
 - Deepening above the floor follows your easiest safe move: of the moves Stockfish keeps above the floor, the one you are most likely to play (a mate in 10 or less is played instead). The run also sends WinningFloor to the engine.
 - The engine settings page has WinningFloor and WinningFloorEase, with the winning-chance equivalent; the panel's status line says when the winning floor is active.
 
+### Step 4: new ideas for a prep file (prep improvement, GUI 0.8.0)
+
+Built on the questionnaire defaults (2026-12-07):
+- Where: every one of your turns inside your prep (up to PrepMoves + 2 when set), plus up to 2 of your moves past where a line leaves your file (the end of a line, or after the opponent deviates).
+- Sound: at most 4 points of winning chance below Stockfish's best ("Idea may cost at most"); above the winning floor any move staying above it.
+- New idea: a move your file does not have with at least 3 more points of practical score than your file's move (Stockfish's best where the file has none), or one that raises the opponent's mistake chance by at least 10 points without costing practical score.
+- Check: during a run, the top ideas are added and the opponent's likely replies (over the reply limit) are followed for 6 half-moves ("Check each idea for"). The idea's value is then backed up from there; "holds" means the gain survived (at least half of it).
+- Rank: expected gain = how often the position comes (here the opponent's moves count by the model's chances, also on your file) times the points gained (after the check, the points that survived), plus a quarter of the extra mistake chance. Top N (report size).
+- Show: "New ideas" section in the prep summary, under the lines: cards with small boards for the best six (green holds, red does not hold, amber not checked yet), then the list with details. "Add to my prep" adds the idea and its likely replies to the file (saved as `adopted` in the .hca; they stay engine lines for the game's identity but count as your file in the summary). The annotated PGN marks each idea with !? and a comment.
+- Ratings: with compared opponent ratings, each idea shows its gain per rating and where it works and where not.
+- Settings: "New ideas (prep files)" on/off in the dialog; thresholds under More settings.
+
 ## Building
 
 See [README.md](README.md). Upstream Lc0's meson `subprojects/` folder was missing from the fork and has been restored from Lc0 v0.32.1, so a fresh clone builds.
