@@ -711,7 +711,13 @@ span.nobr {
 .deep_fill { fill: #3a8248; }
 .deep_curve { margin: 0.5em 0 0.6em 0; }
 .deep_curve_svg { width: 100%; height: auto; background-color: #1b1b1b; border: 1px solid #2a2a2a; border-radius: 4px; }
-.deep_mid { stroke: #444444; stroke-width: 0.6; stroke-dasharray: 3 3; }
+.deep_mid { stroke: #555555; stroke-width: 0.6; stroke-dasharray: 3 3; }
+.deep_grid { stroke: #2c2c2c; stroke-width: 0.5; }
+.deep_axis { fill: #8a8a8a; font-size: 6.5px; font-family: sans-serif; }
+.deep_axis_me { fill: #6fcf7f; }
+.deep_axis_opp { fill: #c97a7a; }
+.deep_hover { fill: transparent; cursor: pointer; }
+.deep_hover:hover { fill: rgba(255, 255, 255, 0.08); }
 .deep_q { fill: none; stroke: #6fcf7f; stroke-width: 1.6; }
 .deep_sf { fill: none; stroke: #4a90e2; stroke-width: 1.1; stroke-opacity: 0.8; }
 .deep_mark_me { fill: #e0b050; }
@@ -769,4 +775,99 @@ span.nobr {
 	color: #6cc27a;
 	cursor: pointer;
 	text-decoration: underline;
+}
+
+.deep_toggle {
+	color: #888888;
+	font-size: 11px;
+}
+
+.deep_item_open {
+	border-left-color: #3a8248;
+	background-color: #1c1c1c;
+}
+
+.deep_details {
+	margin: 0 0 0.6em 0.9em;
+	padding: 0.4em 0.6em;
+	border-left: 3px solid #3a8248;
+	background-color: #171717;
+	font-size: 12px;
+}
+
+.deep_details_head, .deep_details_search {
+	margin: 0.2em 0;
+	color: #cccccc;
+}
+
+.deep_moves {
+	border-collapse: collapse;
+	margin: 0.3em 0;
+}
+
+.deep_moves th, .deep_moves td {
+	padding: 1px 10px 1px 0;
+	text-align: left;
+	white-space: nowrap;
+}
+
+.deep_moves th {
+	color: #999999;
+	font-weight: normal;
+}
+
+.deep_row_good td:first-child {
+	color: #6fcf7f;
+	font-weight: bold;
+}
+
+.deep_tag_good, .deep_tag_played, .deep_tag_best {
+	font-size: 10px;
+	padding: 0 4px;
+	border-radius: 3px;
+}
+
+.deep_tag_good { background-color: #24452b; color: #9fe0aa; }
+.deep_tag_played { background-color: #3a3a3a; color: #dddddd; }
+.deep_tag_best { background-color: #4a3d1c; color: #f0d090; }
+
+.deep_details_buttons {
+	margin-top: 0.4em;
+}
+
+.deep_readout {
+	min-height: 1.3em;
+	font-size: 12px;
+	color: #dddddd;
+	margin: 0.2em 0;
+}
+
+.deep_stats {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 0.4em 0;
+}
+
+.deep_stat {
+	background-color: #1b1b1b;
+	border: 1px solid #2a2a2a;
+	border-radius: 4px;
+	padding: 3px 8px;
+	min-width: 6.5em;
+}
+
+.deep_stat_v {
+	font-size: 14px;
+	color: #ffffff;
+}
+
+.deep_stat_l {
+	font-size: 11px;
+	color: #999999;
+}
+
+.deep_recent td {
+	padding: 3px 8px 3px 0;
+	vertical-align: top;
 }
