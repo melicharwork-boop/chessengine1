@@ -47,6 +47,11 @@ const DEEP_DEFAULTS = {
 	good_points: 10,
 	hard_share: 40,
 	top_n: 10,
+	deepen: "Along likely lines",
+	stop_below: 3,
+	reply_min: 10,
+	reply_max: 4,
+	max_plies: 16,
 	fast_nodes: "",
 	deep_mult: "",
 	sf_fast: "",
@@ -73,6 +78,16 @@ const DEEP_SETTINGS = [
 		help: "The engine's style for this analysis (as in Engine settings). Custom uses your saved ease weight and soundness floor."},
 	{key: "budget", label: "Time budget", kind: "choice", choices: ["Quick", "Normal", "Overnight"],
 		help: "How long the run may take. When the time is up, everything done so far is saved, and the next run continues from there."},
+	{key: "deepen", label: "Deepen", kind: "choice", choices: ["Along likely lines", "Off"],
+		help: "Along likely lines: after the first look, the engine adds the opponent's likely replies and your answers past the end of the game (or deviations inside it), position by position, always the line most likely to happen first, until the lines become unlikely or the time is up. Off: only the moves in the PGN."},
+	{key: "stop_below", label: "Stop a line when it is less likely than (%)", kind: "number", min: 0.1, max: 50, step: 0.5, group: "deepen",
+		help: "Chance of reaching the position from where the line leaves your PGN, multiplying the opponent's move probabilities (and your own for your likely slips). 3% means: about 1 game in 33 that reaches the branching point gets there. Lower = more lines, slower."},
+	{key: "reply_min", label: "Add opponent replies above (%)", kind: "number", min: 1, max: 100, step: 1, group: "deepen",
+		help: "Which opponent moves get their own branch. 10% catches the realistic tries; 5% also the surprising ones (useful against stronger opponents)."},
+	{key: "reply_max", label: "...at most this many per position", kind: "number", min: 1, max: 10, step: 1, group: "deepen",
+		help: "The likeliest replies first."},
+	{key: "max_plies", label: "Add at most (half-moves per line)", kind: "number", min: 1, max: 80, step: 1, group: "deepen",
+		help: "How far past the PGN a line may grow in one run. Running again continues deeper."},
 	{key: "flag_points", label: "Flag my move when a better one gains (points)", kind: "number", min: 1, max: 50, step: 1, group: "more",
 		help: "Practical score is your expected result in % against this opponent. A move is flagged when another sound move scores at least this many points more."},
 	{key: "flag_cp", label: "...and Stockfish rates it at most (cp) worse", kind: "number", min: 0, max: 500, step: 10, group: "more",
@@ -162,6 +177,21 @@ function DeepEscape(s) {
 
 function DeepMoveLabel(board, san) {	// "14.Rd1" or "14...Nxe4"
 	return `${board.fullmove}${board.active === "w" ? "." : "..."}${san}`;
+}
+
+function DeepMainLine(root) {			// The game's identity: start position and main line.
+	let moves = [];
+	let node = root;
+	while (node.children.length && !node.children[0].deep_added) {	// The engine's added lines are not the game.
+		node = node.children[0];
+		moves.push(node.move);
+	}
+	return root.board.fen(true) + " | " + moves.join(" ");
+}
+
+function DeepStyleEase(r) {			// The style's ease weight, for valuing your turns after your prep.
+	let presets = {Trap: 0, Practical: 0.35, Coach: 0.7, Sound: 0.5};
+	return presets[r.style] !== undefined ? presets[r.style] : (typeof r.custom_ease === "number" ? r.custom_ease : 0.35);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -342,6 +372,8 @@ const DeepCore = {
 			created: new Date().toISOString(),
 			updated: new Date().toISOString(),
 			source_pgn: make_pgn_string(root),
+			game_id: DeepMainLine(root),
+			added: [],							// Lines the engine added: move lists from the root.
 			settings: Object.assign({}, settings),
 			positions: Object.create(null),		// key -> {fen, layers: {layer: entry}}
 			runs: [],
@@ -368,6 +400,48 @@ const DeepCore = {
 		return project;
 	},
 
+	// The game tree with the engine's added lines, as Nibbler nodes.
+	build_tree: function(project) {
+		let root = LoadPGNRecord(PreParsePGN(Buffer.from(project.source_pgn)));
+		this.add_lines(root, project);
+		return root;
+	},
+
+	add_lines: function(root, project) {
+		for (let line of project.added || []) {
+			let node = root;
+			for (let m of line) {
+				if (node.board.illegal(m)) break;
+				let existed = node.children.some(c => c.move === m);
+				node = node.make_move(m);
+				if (!existed) node.deep_added = true;
+			}
+		}
+	},
+
+	file_pgn: function(root) {				// The PGN without the engine's lines.
+		let saved = [];
+		let strip = (node) => {
+			let keep = node.children.filter(c => !c.deep_added);
+			if (keep.length !== node.children.length) {
+				saved.push([node, node.children]);
+				node.children = keep;
+			}
+			for (let c of node.children) strip(c);
+		};
+		strip(root);
+		try {
+			return make_pgn_string(root);
+		} finally {
+			for (let [node, children] of saved) node.children = children;
+		}
+	},
+
+	game_id: function(project) {
+		if (!project.game_id) project.game_id = DeepMainLine(LoadPGNRecord(PreParsePGN(Buffer.from(project.source_pgn))));
+		return project.game_id;
+	},
+
 	default_filename: function(root) {
 		let t = root.tags || {};
 		let clean = s => String(UnsafeStringHTML(s || "")).replace(/[^A-Za-z0-9 ,.'_-]+/g, "").trim() || "Unknown";
@@ -388,7 +462,8 @@ const DeepCore = {
 		r.sf_fast = Math.round(num(r.sf_fast, b.sf_fast));
 		r.sf_deep = Math.round(num(r.sf_deep, b.sf_deep));
 		r.minutes = b.minutes;
-		for (let k of ["opp_rating", "my_rating", "prep_moves", "flag_points", "flag_cp", "trap_points", "good_points", "hard_share", "top_n"]) {
+		for (let k of ["opp_rating", "my_rating", "prep_moves", "flag_points", "flag_cp", "trap_points", "good_points", "hard_share", "top_n",
+			"stop_below", "reply_min", "reply_max", "max_plies"]) {
 			r[k] = num(r[k], DEEP_DEFAULTS[k]);
 		}
 		r.opp_rating_used = r.opp_rating;
@@ -519,7 +594,12 @@ const DeepCore = {
 				run.done++;
 			}
 
-			// 2. Second look at the hot spots, deeper Stockfish.
+			// 2. Deepen along the likely lines.
+			if (!run.stopped && (r.deepen !== "Off" || ctx.mode === "here" || ctx.mode === "level")) {
+				run.added = await this.deepen(ctx, eng, layer, out_of_time, progress, timeout);
+			}
+
+			// 3. Second look at the hot spots, deeper Stockfish.
 			let hot = run.stopped ? [] : this.hot_spots(project, ctx.root, r, layer);
 			let hot_todo = hot.filter(x => { let e = this.entry(project, x.key, layer); return !e || e.n < deep_nodes; });
 			if (hot_todo.length && !run.stopped) {
@@ -535,7 +615,7 @@ const DeepCore = {
 				run.done++;
 			}
 
-			// 3. The hot spots again for the other opponent ratings.
+			// 4. The hot spots again for the other opponent ratings.
 			for (let rating of r.compare) {
 				if (run.stopped) break;
 				let other = this.layer_key(r, rating);
@@ -558,6 +638,149 @@ const DeepCore = {
 		run.finished = new Date().toISOString();
 		run.seconds = Math.round((Date.now() - started) / 1000);
 		return run;
+	},
+
+	// Moves to add below an analysed position: the opponent's likely replies,
+	// or your best practical move plus your likely slip. Each with its chance.
+	expansion: function(node, entry, r, alternatives = false) {
+		let out = [];
+		let have = new Set(node.children.map(c => c.move));
+		if (entry.turn === "opp") {
+			let list = Object.entries(entry.moves).filter(([m, d]) => typeof d.p === "number" && d.p * 100 >= r.reply_min)
+				.sort((a, b) => b[1].p - a[1].p).slice(0, r.reply_max);
+			for (let [m, d] of list) if (!have.has(m)) out.push({move: m, chance: d.p, why: "likely reply"});
+		} else {
+			// Your move is already there (PGN or earlier run), unless alternatives are asked for.
+			if (node.children.length && !alternatives) return out;
+			let best = entry.pick ? entry.pick.m : null;
+			if (best && entry.moves[best] && !have.has(best)) out.push({move: best, chance: 1, why: "your best practical move"});
+			let mine = Object.entries(entry.moves).filter(([m, d]) => typeof d.own === "number").sort((a, b) => b[1].own - a[1].own)[0];
+			if (mine && mine[0] !== best && !have.has(mine[0]) && mine[1].own * 100 >= r.reply_min && best && entry.moves[best]) {
+				let qb = DeepQ(entry.moves[best]), qm = DeepQ(mine[1]);
+				if (typeof qb === "number" && typeof qm === "number" && (qb - qm) * 50 > r.good_points) {
+					out.push({move: mine[0], chance: mine[1].own, why: "your likely slip"});
+				}
+			}
+		}
+		return out.filter(x => !node.board.illegal(x.move));
+	},
+
+	// Grows the tree along the likeliest lines first (as opening-book builders
+	// do), analysing each new position, until lines drop below stop_below, the
+	// added half-moves reach max_plies, or the time is up.
+	deepen: async function(ctx, eng, layer, out_of_time, progress, timeout) {
+		let r = ctx.settings;
+		let project = ctx.project;
+		let base = ctx.from || ctx.root;
+		let stop = r.stop_below / 100;
+		let max_level = ctx.mode === "level" ? 1 : r.max_plies;
+		let queue = [];						// {node, move, reach, level}
+		let consider = (node, reach, level) => {
+			if (level >= max_level || node.terminal_reason() !== "") return;
+			let entry = this.entry(project, DeepKey(node.board), layer);
+			if (!entry) return;
+			for (let x of this.expansion(node, entry, r, ctx.mode === "here" && node === base)) {
+				let child_reach = reach * x.chance;
+				if (child_reach >= stop) queue.push({node, move: x.move, reach: child_reach, level: level + 1});
+			}
+		};
+		// The existing tree below the start, with each position's chance of being
+		// reached from it. Half-moves are counted from what exists, so a new run
+		// continues deeper.
+		let walk = (node, reach, dist) => {
+			consider(node, reach, 0);
+			let entry = this.entry(project, DeepKey(node.board), layer);
+			for (let child of node.children) {
+				// "Go deeper here" stays near this position: the PGN's moves only for
+				// max_plies half-moves, the engine's lines below it as deep as they go.
+				if (ctx.mode === "here" && !child.deep_added && dist + 1 > r.max_plies) continue;
+				walk(child, reach * this.step_chance(node, child, entry), dist + 1);
+			}
+		};
+		walk(base, 1, 0);
+		let added = 0;
+		while (queue.length) {
+			if (out_of_time()) break;
+			queue.sort((a, b) => b.reach - a.reach);
+			let item = queue.shift();
+			let existed = item.node.children.some(c => c.move === item.move);
+			let child = item.node.make_move(item.move);
+			if (!existed) {
+				child.deep_added = true;
+				project.added.push(child.history());
+				added++;
+			}
+			progress("deepening", added, added + queue.length, {reach: item.reach});
+			let key = DeepKey(child.board);
+			if (child.terminal_reason() === "" && !this.entry(project, key, layer)) {
+				let res = await eng.analyse(this.position_command(child), r.fast_nodes, timeout(r.fast_nodes));
+				this.store(project, child, layer, r.fast_nodes, r.sf_fast, res);
+			}
+			consider(child, item.reach, item.level);
+		}
+		return added;
+	},
+
+	// The chance of a move the engine added: Maia's at the opponent's turns; at
+	// yours 1, or the player model's for your likely slip. Moves of the PGN count
+	// as 1, so chances are measured from where a line leaves the PGN.
+	step_chance: function(node, child, entry) {
+		if (!entry || !child.deep_added) return 1;		// The PGN's own moves: you are asking "given this line".
+		let d = entry.moves[child.move];
+		if (!d) return 1;
+		if (entry.turn === "opp") return typeof d.p === "number" ? d.p : 1;
+		if (child.deep_added && entry.pick && entry.pick.m !== child.move && typeof d.own === "number") return d.own;
+		return 1;
+	},
+
+	// Practical values backed up from the deepest positions (my point of view,
+	// Q from -1 to 1). At the opponent's turns: Maia-weighted over the replies,
+	// using the deeper value where the reply was explored. At yours: the best
+	// move inside your prep; after it, mixed with your likely moves by the
+	// style's ease weight. Returns Map node -> {v, first}.
+	backup: function(project, root, r, layer) {
+		let values = new Map();
+		let ease = DeepStyleEase(r);
+		let visit = (node) => {
+			let entry = this.entry(project, DeepKey(node.board), layer);
+			for (let c of node.children) visit(c);
+			if (!entry) return null;
+			let first = entry.turn === "opp" ? (entry.pick ? entry.pick.us : null) : DeepQ(entry.moves[entry.pick ? entry.pick.m : ""]);
+			let child_v = new Map();
+			for (let c of node.children) {
+				let cv = values.get(c);
+				if (cv && typeof cv.v === "number") child_v.set(c.move, cv.v);
+			}
+			let v = first;
+			if (child_v.size) {
+				let val = (m, d) => child_v.has(m) ? child_v.get(m) : DeepQ(d);
+				if (entry.turn === "opp") {
+					let sum = 0, w = 0;
+					for (let [m, d] of Object.entries(entry.moves)) {
+						let x = val(m, d);
+						if (typeof x !== "number" || typeof d.p !== "number") continue;
+						sum += d.p * x;
+						w += d.p;
+					}
+					if (w > 0) v = sum / w;
+				} else {
+					let best = -2, sum = 0, w = 0;
+					for (let [m, d] of Object.entries(entry.moves)) {
+						let x = val(m, d);
+						if (typeof x !== "number") continue;
+						if (x > best) best = x;
+						if (typeof d.own === "number") { sum += d.own * x; w += d.own; }
+					}
+					let in_prep = r.prep_moves > 0 && node.board.fullmove <= r.prep_moves;
+					v = best;
+					if (!in_prep && w > 0) v = (1 - ease) * best + ease * (sum / w);
+				}
+			}
+			values.set(node, {v, first, deepened: child_v.size > 0});
+			return v;
+		};
+		visit(root);
+		return values;
 	},
 
 	// The positions behind every item of the report, plus the position before
@@ -660,22 +883,36 @@ const DeepCore = {
 	report: function(project, root, r, layer) {
 
 		layer = layer || this.layer_key(r, r.opp_rating_used);
-		let lists = {improve: [], traps: [], must_know: [], hard_me: [], opp_errors: [], opp_hard: []};
+		let lists = {improve: [], traps: [], must_know: [], hard_me: [], opp_errors: [], opp_hard: [], deepened: []};
 		let counts = {me: {moves: 0, hard: 0, solved: 0, errors: 0}, opp: {moves: 0, hard: 0, solved: 0, errors: 0}};
 		let curve = [];
 		let missing = 0;
 		let analysed = 0;
 		let compare_layers = (r.compare || []).map(rt => ({rating: rt, layer: this.layer_key(r, rt)}));
 
-		let visit = (node) => {
+		let values = this.backup(project, root, r, layer);
+		let visit = (node, reach) => {
+			let entry = this.entry(project, DeepKey(node.board), layer);
 			for (let child of node.children) {
-				let entry = this.entry(project, DeepKey(node.board), layer);
+				let child_reach = reach * this.step_chance(node, child, entry);
 				let j = entry ? this.judge(child, entry, r) : null;
-				if (!entry) missing++;
+				if (!entry && !child.deep_added) missing++;
 				if (j) {
 					analysed++;
 					let main = child.is_main_line();
 					j.main = main;
+					j.added = !!child.deep_added;
+					j.reach = child_reach;
+					j.reach_before = reach;
+					if (j.added && !node.deep_added) {
+						let v = values.get(child), vp = values.get(node);
+						j.value = v ? v.v : null;
+						j.value_first = v ? v.first : null;
+						j.parent_first = vp ? vp.first : null;
+						j.line = this.likely_line(child, project, layer, 8);
+						j.deep_text = this.text_deepened(j, r);
+						lists.deepened.push(j);
+					}
 					if (main) curve.push({ply: curve.length + 1, label: j.label, mover: j.mover, q: j.after_q, sf: j.after_sf});
 					this.classify(j, lists, counts, r);
 					// The same position for other opponent ratings.
@@ -690,24 +927,50 @@ const DeepCore = {
 							played_err: j2.played_err, good_chance: j2.good_chance, p: j2.p});
 					}
 				}
-				visit(child);
+				visit(child, child_reach);
 			}
 		};
-		visit(root);
+		visit(root, 1);
 
 		let top = r.top_n;
 		lists.improve.sort((a, b) => b.gain - a.gain);
 		lists.traps.sort((a, b) => (b.trap_err - b.played_err) - (a.trap_err - a.played_err));
-		lists.must_know.sort((a, b) => (b.likely_loss_cp || 0) - (a.likely_loss_cp || 0));
+		// One must-know item per position (your best move and your slip lead to the same lesson).
+		let seen = new Set();
+		lists.must_know = lists.must_know.filter(j => {
+			let k = DeepKey(j.node.parent.board);
+			if (seen.has(k)) return false;
+			seen.add(k);
+			return true;
+		});
+		let weight = j => j.added ? j.reach : 1;
+		lists.must_know.sort((a, b) => (b.likely_loss_cp || 0) * weight(b) - (a.likely_loss_cp || 0) * weight(a));
+		lists.deepened.sort((a, b) => b.reach - a.reach);
 		lists.hard_me.sort((a, b) => a.good_chance - b.good_chance);
-		lists.opp_errors.sort((a, b) => b.loss - a.loss);
+		lists.opp_errors.sort((a, b) => b.loss * weight(b) - a.loss * weight(a));
 		lists.opp_hard.sort((a, b) => a.good_chance - b.good_chance);
 		for (let k of Object.keys(lists)) lists[k] = lists[k].slice(0, top);
 
-		return {layer, lists, counts, curve, missing, analysed, settings: r, compare: compare_layers.map(c => c.rating)};
+		let rv = values.get(root);
+		let added = (project.added || []).length;
+		return {layer, lists, counts, curve, missing, analysed, settings: r, compare: compare_layers.map(c => c.rating),
+			root_value: rv ? rv.v : null, root_first: rv ? rv.first : null, added};
 	},
 
 	classify: function(j, lists, counts, r) {
+		if (j.added) {
+			// Engine lines: your moves there are the engine's or your likely slips,
+			// so only what to prep and the opponent's likely mistakes count.
+			if (j.mover === "me" && j.likely && j.likely_loss_cp !== null && j.likely_loss_cp > r.flag_cp && !j.likely_good) {
+				j.must_text = this.text_must_know(j, r) + ` This position is reached in ${DeepPct(j.reach_before)} of games on the likely lines.`;
+				lists.must_know.push(j);
+			}
+			if (j.mover === "opp" && j.mistake && j.reach * 100 >= r.stop_below) {
+				j.text = this.text_opp_error(j, r).replace(" loses ", " (likely line) loses ") + ` This line is reached in ${DeepPct(j.reach)} of games.`;
+				lists.opp_errors.push(j);
+			}
+			return;
+		}
 		let side = counts[j.mover];
 		side.moves++;
 		if (j.hard) {
@@ -748,6 +1011,47 @@ const DeepCore = {
 
 	// --------------------------------------------------------------------------------------------
 	// Sentences from the numbers
+
+	likely_line: function(node, project, layer, plies) {		// Following the likeliest explored child.
+		let out = [];
+		let cur = node;
+		for (let i = 0; i < plies && cur.children.length; i++) {
+			let entry = this.entry(project, DeepKey(cur.board), layer);
+			let best = null, bc = -1;
+			for (let c of cur.children) {
+				let ch = entry ? this.step_chance(cur, c, entry) : 0;
+				if (entry && entry.turn === "me" && entry.pick && c.move === entry.pick.m) ch = 2;	// your best answer first
+				if (ch > bc) { bc = ch; best = c; }
+			}
+			if (!best) break;
+			out.push(best);
+			cur = best;
+		}
+		return out;
+	},
+
+	line_text: function(nodes) {
+		let parts = [];
+		nodes.forEach((n, i) => {
+			let b = n.parent.board;
+			parts.push((b.active === "w" ? `${b.fullmove}.` : (i === 0 ? `${b.fullmove}...` : "")) + DeepSan(b, n.move));
+		});
+		return parts.join(" ");
+	},
+
+	text_deepened: function(j, r) {
+		let who = j.mover === "opp" ? "If the opponent plays" : "If you play";
+		let s = `${who} ${j.san} (reached in ${DeepPct(j.reach)} of games):`;
+		if (typeof j.value === "number") {
+			s += ` your practical chances ${Math.round(DeepPoints(j.value))}%`;
+			if (typeof j.value_first === "number" && Math.abs(j.value - j.value_first) * 50 >= 1) {
+				s += ` after deepening (first look ${Math.round(DeepPoints(j.value_first))}%)`;
+			}
+			s += ".";
+		}
+		if (j.line && j.line.length) s += ` Likely continuation: ${this.line_text(j.line)}.`;
+		return s;
+	},
 
 	san_at: function(j, move) {
 		return DeepSan(j.node.parent.board, move);
@@ -1052,6 +1356,7 @@ let deep_view_props = {
 		html.push(`<div class="hce_settings">`);
 		for (let s of DEEP_SETTINGS) {
 			if (s.group === "more" && !this.show_more) continue;
+			if (s.group === "deepen" && v.deepen === "Off") continue;
 			html.push(this.setting_html(s, v));
 			if (s.key === "opp_rating_source") {
 				html.push(`<div class="deep_resolved">Opponent model for this game: <b>${r.opp_rating_used}</b> (${DeepEscape(r.opp_rating_note)})</div>`);
@@ -1101,31 +1406,35 @@ let deep_view_props = {
 
 	// ---- Running
 
-	start: async function() {
+	// mode: "full" (from the dialog), "here" (deepen below the board position)
+	// or "level" (one more half-move under every position of the tree).
+	start: async function(mode = "full") {
+		if (this.mode === "running") return;
 		let root = hub.tree.root;
+		if (!this.values) this.values = Object.assign({}, DEEP_DEFAULTS, config.deep_settings || {});
 		let r = DeepCore.resolve_settings(this.values, root);
 		config.deep_settings = {};
 		for (let s of DEEP_SETTINGS) config.deep_settings[s.key] = this.values[s.key];
 		hub.save_config();
 
-		// Reuse the project of this game when it is already open or saved under the usual name.
-		let source = make_pgn_string(root);
-		let filepath = this.project_path && this.project && this.project.source_pgn === source ? this.project_path :
-			path.join(this.folder(), DeepCore.default_filename(root));
-		let project = null;
-		if (this.project && this.project_path === filepath) {
-			project = this.project;
-		} else if (fs.existsSync(filepath)) {
+		// Reuse the project of this game (same start and main line) when it is open or saved under the usual name.
+		let game = DeepMainLine(root);
+		let project = this.project && DeepCore.game_id(this.project) === game ? this.project : null;
+		let filepath = project ? this.project_path : path.join(this.folder(), DeepCore.default_filename(root));
+		if (!project && fs.existsSync(filepath)) {
 			try {
 				let p = DeepCore.load(filepath);
-				if (p.source_pgn === source) project = p;
+				if (DeepCore.game_id(p) === game) project = p;
 				else filepath = UniqueFilepath(filepath);
 			} catch (err) {
 				filepath = UniqueFilepath(filepath);
 			}
 		}
 		if (!project) project = DeepCore.new_project(root, r);
-		project.source_pgn = source;
+		DeepCore.add_lines(root, project);			// The engine's earlier lines, if the board does not have them.
+		project.source_pgn = DeepCore.file_pgn(root);	// Your own moves and variations, as they are now.
+		project.game_id = game;
+		let from = mode === "here" ? hub.tree.node : null;
 		this.project = project;
 		this.project_path = filepath;
 		this.report_cache = null;
@@ -1133,6 +1442,7 @@ let deep_view_props = {
 		this.mode = "running";
 		this.progress = {phase: "starting the engine", i: 0, total: 0, elapsed: 0};
 		this.settings = r;
+		this.redraw_tree();
 
 		let resume = config.behaviour;
 		if (resume !== "halt") hub.set_behaviour("halt");
@@ -1150,6 +1460,8 @@ let deep_view_props = {
 				project,
 				root,
 				settings: r,
+				mode,
+				from,
 				make_engine: async (options) => {
 					let eng = DeepEngine(filepath_engine, ec.args || [], path.dirname(filepath_engine));
 					this.engine = eng;
@@ -1163,10 +1475,11 @@ let deep_view_props = {
 						last_save = Date.now();
 					}
 				},
-				should_stop: () => this.stop_requested,
+				should_stop: () => this.stop_requested || root.destroyed,
 			});
 			DeepCore.save(project, filepath);
-			this.message = `Saved to ${filepath}.` + (run.stopped ? ` Stopped early (${run.stopped}); run it again to continue.` : "");
+			this.message = `Saved to ${filepath}.` + (run.added ? ` Added ${run.added} positions along the likely lines; they are variations in the move list.` : "") +
+				(run.stopped ? ` Stopped early (${run.stopped}); run it again to continue.` : "");
 			this.mode = "report";
 		} catch (err) {
 			try { DeepCore.save(project, filepath); } catch (e) {}
@@ -1175,8 +1488,15 @@ let deep_view_props = {
 		}
 		this.engine = null;
 		this.report_cache = null;
+		this.redraw_tree();
 		this.draw(true);
 		if (resume && resume !== "halt") hub.set_behaviour(resume);
+	},
+
+	redraw_tree: function() {
+		if (hub.tree.root.destroyed) return;
+		hub.tree.tree_version++;
+		hub.tree.dom_from_scratch();
 	},
 
 	stop: function() {
@@ -1216,6 +1536,9 @@ let deep_view_props = {
 		html.push(`<span class="hce_button" data-hce="deep_export">Export annotated PGN</span>`);
 		html.push(`<span class="hce_button" data-hce="deep_again">Run again / settings</span>`);
 		html.push(`<span class="hce_button" data-hce="deep_close">Close</span></span></div>`);
+		html.push(`<div class="deep_actions">Deepen: `);
+		html.push(`<span class="hce_button" data-hce="deep_here" title="Deepen the likely lines below the position on the board, with the dialog's settings.">Go deeper from this position</span>`);
+		html.push(`<span class="hce_button" data-hce="deep_level" title="Add one more half-move under every position of the tree: the likely replies, or your best answer.">Whole tree one level</span></div>`);
 		if (this.message) html.push(`<div class="hce_note">${DeepEscape(this.message)}</div>`);
 		if (!rep) {
 			html.push(`<div class="hce_empty">No analysis loaded.</div>`);
@@ -1252,6 +1575,12 @@ let deep_view_props = {
 			let parts = j.compare.map(x => `${x.rating}: ${DeepPct(key === "err" ? x.err : x.good_chance)}`);
 			return `<div class="deep_compare">Other opponent ratings: ${parts.join(" · ")}</div>`;
 		};
+		if (rep.added) {
+			let v = typeof rep.root_value === "number" ? Math.round(DeepPoints(rep.root_value)) : null;
+			let f = typeof rep.root_first === "number" ? Math.round(DeepPoints(rep.root_first)) : null;
+			html.push(`<div class="deep_resolved">${rep.added} lines added by deepening.${v !== null && f !== null ? ` Practical chances at the start: ${v}% after deepening (first look ${f}%).` : ""}</div>`);
+		}
+		section("Likely lines (deepened)", `Where the game could have gone: the opponent's likely replies (over ${r.reply_min}%) and your answers, followed until a line is less than ${r.stop_below}% likely. Chances are counted from where the line leaves the PGN; values are backed up from the deepest positions.`, rep.lists.deepened, "deep_text");
 		section("Your missed chances", `Moves where another sound move (at most ${r.flag_cp} cp worse by Stockfish) gave at least ${r.flag_points} more points of practical chances.`, rep.lists.improve, "text");
 		section("Traps you could have set", `Sound moves after which the opponent goes wrong at least ${r.trap_points} points more often than after the move played.`, rep.lists.traps, "trap_text", j => compare(j, "err"));
 		section("Must-know moves (what to prep)", `Positions where your likely move at your rating is worse than Stockfish's best by more than ${r.flag_cp} cp. Inside your prep, these are the moves to memorise.`, rep.lists.must_know, "must_text");
@@ -1333,11 +1662,16 @@ let deep_view_props = {
 		this.project_path = filepath;
 		this.settings = null;
 		this.report_cache = null;
-		this.message = `Opened ${filepath}.`;
-		if (project.source_pgn && make_pgn_string(hub.tree.root) !== project.source_pgn) {
-			hub.load_pgn_from_string(project.source_pgn);		// Asynchronous: the report is drawn once it is loaded.
-			this.pending_report = true;
+		this.message = `Opened ${filepath}.` + ((project.added || []).length ? ` The engine's lines are variations in the move list.` : "");
+		let root;
+		try {
+			root = DeepCore.build_tree(project);
+		} catch (err) {
+			alert(`Could not read the game in ${filepath}: ${err}`);
+			return;
 		}
+		hub.tree.replace_tree(root);
+		hub.position_changed(true, true);
 		this.mode = "report";
 		this.draw(true);
 	},
@@ -1354,16 +1688,13 @@ let deep_view_props = {
 		else if (action === "deep_export") this.export_pgn();
 		else if (action === "deep_again") this.open_dialog();
 		else if (action === "deep_goto") this.goto_node(parseInt(target.dataset.node, 10));
+		else if (action === "deep_here") this.start("here");
+		else if (action === "deep_level") this.start("level");
 	},
 
 	draw: function(force) {
 		let panel = this.panel();
 		if (!panel || !this.mode) return;
-		if (this.pending_report && this.project && make_pgn_string(hub.tree.root) === this.project.source_pgn) {
-			this.pending_report = false;
-			this.report_cache = null;
-			force = true;
-		}
 		let html;
 		if (this.mode === "dialog") {
 			if (!force && this.last_html) return;

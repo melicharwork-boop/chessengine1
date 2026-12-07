@@ -728,3 +728,9 @@ span.nobr {
 .deep_move { font-weight: bold; color: #ffffff; }
 .deep_text { color: #dddddd; }
 .deep_compare { color: #9a9a9a; font-size: 12px; margin-top: 0.15em; }
+
+.deep_actions {
+	margin: 4px 0 6px 0;
+	color: #aaaaaa;
+	white-space: nowrap;
+}
