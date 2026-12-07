@@ -210,6 +210,19 @@ Search::Search(const NodeTree& tree, Backend* backend,
                         params_.GetNoiseAlpha());
     root_unsorted_ = true;
   }
+  if (params_.GetExplainMoves()) {
+    std::ostringstream oss;
+    oss << "{\"stage\":\"start\",\"opp\":"
+        << (opponent_backend_ ? "true" : "false")
+        << ",\"player\":" << (player_backend_ ? "true" : "false")
+        << ",\"sf\":"
+        << (params_.GetOpponentStockfishPath().empty() ? "false" : "true")
+        << ",\"filtered\":"
+        << (searchmoves_.empty() && root_move_filter_.empty() ? "false"
+                                                              : "true")
+        << ",\"tree\":" << initial_visits_ << "}";
+    SendStatus(oss.str());
+  }
   if (opponent_backend_ && searchmoves_.empty() && root_move_filter_.empty()) {
     ApplySoundnessFloor();
   }
@@ -434,10 +447,32 @@ void Search::MaybeOutputInfo() {
   }
   // Human-centered engine: see SendExplanation.
   constexpr int64_t kExplanationIntervalMs = 1000;
+  constexpr int64_t kStatusIntervalMs = 500;
+  if (!bestmove_is_sent_ && params_.GetExplainMoves() &&
+      GetTimeSinceStart() - last_status_time_ >= kStatusIntervalMs) {
+    last_status_time_ = GetTimeSinceStart();
+    const int64_t batch_ms = GetTimeSinceFirstBatch();
+    const uint64_t nodes = total_playouts_ + initial_visits_;
+    std::ostringstream oss;
+    oss << "{\"stage\":\"search\",\"nodes\":" << nodes
+        << ",\"depth\":" << GetReportedDepth()
+        << ",\"seldepth\":" << max_depth_
+        << ",\"ms\":" << GetTimeSinceStart() << ",\"nps\":"
+        << (batch_ms > 0 ? total_playouts_ * 1000 / batch_ms : 0)
+        << ",\"reports\":" << explanations_sent_
+        << ",\"report_ms\":" << last_explanation_ms_ << "}";
+    SendStatus(oss.str());
+  }
   if (!bestmove_is_sent_ && params_.GetExplainMoves() &&
       GetTimeSinceStart() - last_explanation_time_ >= kExplanationIntervalMs) {
     SendExplanation();
   }
+}
+
+void Search::SendStatus(const std::string& json) {
+  std::vector<ThinkingInfo> info(1);
+  info.back().comment = "HCE status " + json;
+  uci_responder_->OutputThinkingInfo(&info);
 }
 
 int64_t Search::GetTimeSinceStart() const {
@@ -830,7 +865,31 @@ void FindTrap(const Node* node, int turns, double reach,
 // the root, Q from -1 (loss) to 1 (win); probabilities from 0 to 1.
 void Search::SendExplanation() {
   if (!params_.GetExplainMoves() || !root_node_->HasChildren()) return;
-  last_explanation_time_ = GetTimeSinceStart();
+  // After a failure, once more at the end only, so that an error does not
+  // repeat every second.
+  if (explanation_failed_ && !stop_.load(std::memory_order_acquire)) return;
+  const int64_t start = GetTimeSinceStart();
+  last_explanation_time_ = start;
+  try {
+    SendExplanationLines();
+    ++explanations_sent_;
+    explanation_failed_ = false;
+  } catch (const std::exception& e) {
+    explanation_failed_ = true;
+    LOGFILE << "ExplainMoves failed: " << e.what();
+    SendStatus("{\"stage\":\"error\",\"text\":" +
+               JsonString(std::string("The engine could not compute the "
+                                      "details: ") +
+                          e.what()) +
+               "}");
+  }
+  last_explanation_ms_ = GetTimeSinceStart() - start;
+  // A slow report (a slow player model) must not hold up the search more
+  // than about a fifth of the time.
+  last_explanation_time_ += 4 * last_explanation_ms_;
+}
+
+void Search::SendExplanationLines() {
   const bool black_to_move = played_history_.IsBlackToMove();
   const float draw_root = GetDrawScore(false);
   const float draw_odd = GetDrawScore(true);
@@ -2101,6 +2160,11 @@ void Search::ApplySoundnessFloor() {
     if (floor_on) {
       say("Soundness floor off: set OpponentStockfishPath to use it.");
     }
+    if (explain) {
+      SendStatus(
+          "{\"stage\":\"stockfish\",\"state\":\"error\",\"text\":"
+          "\"No Stockfish set (OpponentStockfishPath is empty).\"}");
+    }
     return;
   }
   const Position& position = played_history_.Last();
@@ -2113,20 +2177,43 @@ void Search::ApplySoundnessFloor() {
     if (black_to_move) move.Flip();
     names.push_back(move.ToString(false));
   }
+  const auto sf_start = std::chrono::steady_clock::now();
+  auto elapsed_ms = [&sf_start]() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - sf_start)
+        .count();
+  };
+  auto status = [&](const std::string& state, const std::string& extra) {
+    if (!explain) return;
+    std::ostringstream oss;
+    oss << "{\"stage\":\"stockfish\",\"state\":\"" << state
+        << "\",\"moves\":" << legal.size()
+        << ",\"of\":" << params_.GetSoundnessDepth()
+        << ",\"max_ms\":" << params_.GetSoundnessTimeMs()
+        << ",\"ms\":" << elapsed_ms() << extra << "}";
+    SendStatus(oss.str());
+  };
+  status("start", "");
   std::unique_ptr<UciEngine> stockfish = UciEngine::Acquire(path);
   if (!stockfish) {
     say("Soundness floor off: could not start Stockfish at " + path);
+    status("error", ",\"text\":" +
+                        JsonString("Could not start Stockfish at " + path));
     return;
   }
-  const std::optional<std::vector<int>> scores =
-      stockfish->Score(PositionToFen(position), names,
-                       params_.GetSoundnessDepth(), params_.GetSoundnessTimeMs());
+  const std::optional<std::vector<int>> scores = stockfish->Score(
+      PositionToFen(position), names, params_.GetSoundnessDepth(),
+      params_.GetSoundnessTimeMs(), [&](int depth) {
+        status("depth", ",\"depth\":" + std::to_string(depth));
+      });
   if (!scores) {
     say("Soundness floor off: Stockfish stopped working.");
+    status("error", ",\"text\":\"Stockfish stopped working.\"");
     return;
   }
   UciEngine::Release(path, std::move(stockfish));
   const int best = *std::max_element(scores->begin(), scores->end());
+  status("done", ",\"best\":" + std::to_string(best));
   for (size_t i = 0; i < legal.size(); ++i) {
     stockfish_scores_.emplace_back(legal[i], (*scores)[i]);
   }

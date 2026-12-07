@@ -111,6 +111,17 @@ For the eight most searched moves, a `deep` object looks **ExplainHorizon** oppo
 
 For these numbers the engine also loads the player model when PlayerEase is 0, and has Stockfish score the root moves when the soundness floor is off. The player model is asked once for the root, and each report for the positions after the likely replies to the eight most searched moves. Both are cached.
 
+**Progress reports.** With ExplainMoves the engine also sends `info string HCE status {...}` lines, so a GUI can show what it is doing before the first report:
+
+| `stage` | when | fields |
+|---|---|---|
+| `start` | at each `go` | `opp`, `player` (models loaded), `sf` (Stockfish path set), `filtered` (searchmoves or tablebase filter), `tree` (visits kept) |
+| `stockfish` | while Stockfish scores the root moves | `state` (`start`, `depth`, `done`, `error`), `moves`, `of` (SoundnessDepth), `max_ms` (SoundnessTimeMs), `ms` elapsed, `depth`, `best` (cp), `text` |
+| `search` | every 0.5 s | `nodes`, `depth`, `seldepth`, `ms`, `nps`, `reports` (explanations sent), `report_ms` (how long the last one took) |
+| `error` | an explanation failed | `text`; it is then tried again only before `bestmove` |
+
+A slow explanation (a slow player model) waits four times its own duration before the next one, so that it takes at most about a fifth of the search time.
+
 ## Building
 
 See [README.md](README.md). Upstream Lc0's meson `subprojects/` folder was missing from the fork and has been restored from Lc0 v0.32.1, so a fresh clone builds.

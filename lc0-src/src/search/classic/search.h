@@ -289,6 +289,14 @@ class Search {
   int64_t last_explanation_time_ GUARDED_BY(nodes_mutex_) = -1000000;
   // Sends the 'info string HCE' lines that ExplainMoves describes.
   void SendExplanation() REQUIRES(nodes_mutex_);
+  void SendExplanationLines() REQUIRES(nodes_mutex_);
+  // ExplainMoves: an 'info string HCE status {json}' line, for the GUI's
+  // progress display.
+  void SendStatus(const std::string& json);
+  int64_t last_status_time_ GUARDED_BY(nodes_mutex_) = -1000000;
+  int explanations_sent_ GUARDED_BY(nodes_mutex_) = 0;
+  int64_t last_explanation_ms_ GUARDED_BY(nodes_mutex_) = 0;
+  bool explanation_failed_ GUARDED_BY(nodes_mutex_) = false;
   // The best root move by sequential halving, if it has ranked the moves yet.
   std::optional<Move> RootHalvingBest() const REQUIRES(nodes_mutex_);
   // What sequential halving ranks root moves by: the value, plus the bonus

@@ -540,7 +540,7 @@ span.nobr {
 
 .hce_setting_label {
 	display: inline-block;
-	min-width: 11em;
+	min-width: 15em;
 	font-weight: 600;
 }
 
@@ -667,3 +667,26 @@ span.nobr {
 	line-height: 1.5;
 	color: #cfcfcf;
 }
+
+/* Human Chess GUI: progress steps */
+.hce_steps { margin: 10px 4px; }
+.hce_step { display: flex; gap: 10px; margin: 8px 0; line-height: 1.35; }
+.hce_step_icon { width: 18px; flex: none; text-align: center; font-weight: bold; }
+.hce_step_ok .hce_step_icon { color: #6cbf6c; }
+.hce_step_run .hce_step_icon { color: #6aa8e8; }
+.hce_step_wait .hce_step_icon { color: #8a8a8a; }
+.hce_step_warn .hce_step_icon, .hce_step_warn { color: #e0b050; }
+.hce_step_bad .hce_step_icon, .hce_step_bad { color: #e06c6c; }
+.hce_step_sub { color: #8a8a8a; font-size: 90%; margin-top: 2px; }
+.hce_stepbar { height: 5px; background: #333; border-radius: 3px; margin-top: 5px; width: 260px; }
+.hce_stepbar div { height: 100%; background: #6aa8e8; border-radius: 3px; }
+.hce_progress { color: #8a8a8a; font-size: 90%; margin: 2px 4px 6px; }
+.hce_error { color: #e06c6c; margin: 4px; }
+
+/* Human Chess GUI: settings pages */
+.hce_tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 4px 10px; }
+.hce_tab { padding: 4px 10px; border: 1px solid #444; border-radius: 4px; cursor: pointer; color: #bbb; }
+.hce_tab:hover { background: #2a2a2a; }
+.hce_tab_on { background: #3a4a5a; color: #fff; border-color: #5a7a9a; }
+.hce_changed .hce_setting_label { color: #e0b050; }
+.hce_text { width: 320px; }
