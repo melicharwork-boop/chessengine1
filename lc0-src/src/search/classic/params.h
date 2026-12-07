@@ -27,6 +27,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "neural/encoder.h"
 #include "utils/optionsdict.h"
 #include "utils/optionsparser.h"
@@ -372,6 +374,14 @@ class SearchParams : public BaseSearchParams {
   int GetExplainHardShare() const {
     return options_.Get<int>(kExplainHardShareId);
   }
+  // Human-centered engine: the side this engine plays for (the player's), or
+  // nullopt for the side to move at the root (see PlayerSide).
+  std::optional<bool> GetPlayerIsBlack() const {
+    const std::string side = options_.Get<std::string>(kPlayerSideId);
+    if (side == "White") return false;
+    if (side == "Black") return true;
+    return std::nullopt;
+  }
   std::string GetStyleName() const {
     return options_.Get<std::string>(kStyleId);
   }
@@ -416,6 +426,7 @@ class SearchParams : public BaseSearchParams {
   static const OptionId kSoundnessTimeMsId;
   static const OptionId kPlayerEaseId;
   static const OptionId kStyleId;
+  static const OptionId kPlayerSideId;
   static const OptionId kOpponentProbabilityBackupId;
   static const OptionId kExplainMovesId;
   static const OptionId kExplainHorizonId;

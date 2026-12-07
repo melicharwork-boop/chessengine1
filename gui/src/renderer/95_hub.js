@@ -1073,6 +1073,7 @@ let hub_props = {
 			// Until we receive uciok and readyok, set_behaviour() does nothing and set_search_desired() ignores calls, so "go" cannot have been sent.
 
 			this.engine_send_all_options();
+			human_view.send_player_side();			// Human Chess GUI: the side lock.
 			this.engine.send("isready");
 			return;
 		}
@@ -2224,6 +2225,7 @@ let hub_props = {
 	toggle_flip: function() {						// config.flip should not be directly set, call this function instead.
 
 		config.flip = !config.flip;
+		if (config.hce_follow_flip) human_view.side_changed();	// Human Chess GUI: "Side at the bottom".
 
 		for (let x = 0; x < 8; x++) {
 			for (let y = 0; y < 4; y++) {

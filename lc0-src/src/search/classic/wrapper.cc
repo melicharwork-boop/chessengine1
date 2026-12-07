@@ -109,6 +109,7 @@ class ClassicSearch : public SearchBase {
   float opponent_rating_ = 0.0f;
   float opponent_own_rating_ = 0.0f;
   bool opponent_black_to_move_ = false;
+  std::string opponent_player_side_;
   // Human-centered engine: the player model's backend (see PlayerEase), the
   // options it was created with, and what it was created from.
   void UpdatePlayerModel();
@@ -156,6 +157,10 @@ void ClassicSearch::UpdateOpponentModel() {
   const float own_rating = options_->Get<float>(kOpponentModelOwnRatingId);
   const bool is_maia3 = weights.ends_with(".onnx");
   const bool black_to_move = tree_->HeadPosition().IsBlackToMove();
+  // Which side is the player's (PlayerSide) decides where the opponent is to
+  // move, and so the tree's values too.
+  const std::string player_side =
+      options_->Get<std::string>(SearchParams::kPlayerSideId);
   const bool model_changed =
       weights != opponent_weights_ ||
       (!weights.empty() && temperature != opponent_temperature_) ||
@@ -168,10 +173,12 @@ void ClassicSearch::UpdateOpponentModel() {
   // compares moves at equal visits and kept visits are uneven.
   if (model_changed ||
       (!weights.empty() && (black_to_move != opponent_black_to_move_ ||
+                            player_side != opponent_player_side_ ||
                             !options_->Get<bool>(kOpponentTreeReuseId)))) {
     tree_->TrimTreeAtHead();
   }
   opponent_black_to_move_ = black_to_move;
+  opponent_player_side_ = player_side;
 
   if (!model_changed) return;
   opponent_backend_.reset();

@@ -690,3 +690,10 @@ span.nobr {
 .hce_tab_on { background: #3a4a5a; color: #fff; border-color: #5a7a9a; }
 .hce_changed .hce_setting_label { color: #e0b050; }
 .hce_text { width: 320px; }
+
+/* Human Chess GUI: side lock */
+.hce_side { margin: 4px 4px 8px; color: #bbb; }
+.hce_sidebtn { padding: 2px 8px; margin-right: 3px; border: 1px solid #444; border-radius: 4px; cursor: pointer; }
+.hce_sidebtn:hover { background: #2a2a2a; }
+.hce_sidebtn_on { background: #3a5a3a; color: #fff; border-color: #5a8a5a; }
+.hce_bad { color: #e06c6c; font-weight: 600; }

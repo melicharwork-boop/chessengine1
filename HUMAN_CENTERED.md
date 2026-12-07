@@ -122,6 +122,17 @@ For these numbers the engine also loads the player model when PlayerEase is 0, a
 
 A slow explanation (a slow player model) waits four times its own duration before the next one, so that it takes at most about a fifth of the search time.
 
+## 6. Side lock: PlayerSide (done)
+
+**PlayerSide** (`Side to move`, `White`, `Black`; default `Side to move`) fixes the side this engine plays for, the player's. With `White` or `Black`, when the other side is to move at the root, the root is the opponent's turn:
+
+- The opponent model chooses the moves at the root and at every other depth from there (the opponent is to move at odd depths, counting the root as 1). The search then spends its visits roughly as the opponent is likely to play, so `bestmove` is the opponent's likeliest move, as far as the search agrees.
+- The soundness floor does not filter the opponent's moves (Stockfish still scores them for the explanation), and root halving is off.
+- The player model is asked at the player's nodes from depth 2 on, and IdentityPlane marks the player's side.
+- ExplainMoves sends, for each opponent move, `HCE move {"turn":"opp", ...}`: `p` (the opponent model's probability), `loss` (Q lost against the opponent's best by the search, or from Stockfish's scores where unsearched), `sf`, `q` and `v` from the player's side, `ans` (the player's most searched answer) with `ans_n` (its share of visits), and `ease` (the player model's mass on good answers). Then `HCE pick {"turn":"opp", ...}`: `m` (most searched), `likely`, `sf` (the opponent's best by Stockfish), `err` (the chance of a move that loses more than ExplainGoodLoss, over the moves with a known loss, `known`), and `us` (the player's expected value).
+
+The `start` status reports `side` (`white`/`black`) and `turn` (`player`/`opponent`). Changing PlayerSide clears the tree.
+
 ## Building
 
 See [README.md](README.md). Upstream Lc0's meson `subprojects/` folder was missing from the fork and has been restored from Lc0 v0.32.1, so a fresh clone builds.

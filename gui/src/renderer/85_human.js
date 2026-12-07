@@ -482,6 +482,124 @@ let human_view_props = {
 		return rows;
 	},
 
+	// ------------------------------------------------------------------------------------------
+	// Side lock: which side is the player's (PlayerSide).
+
+	player_side: function() {		// "Side to move", "White" or "Black", as sent to the engine.
+		if (config.hce_follow_flip) return config.flip ? "Black" : "White";
+		return ["White", "Black"].includes(config.hce_player_side) ? config.hce_player_side : "Side to move";
+	},
+
+	send_player_side: function() {	// At engine start; the engine forgets it on restart.
+		if (hub.engine.known("PlayerSide")) {
+			this.last_sent_side = this.player_side();
+			hub.engine.setoption("PlayerSide", this.last_sent_side);
+		}
+	},
+
+	side_changed: function() {
+		let side = this.player_side();
+		if (side === this.last_sent_side) return;
+		if (!hub.engine.ever_received_readyok || !hub.engine.known("PlayerSide")) return;
+		this.last_sent_side = side;
+		let resume = config.behaviour;
+		hub.set_uci_option("PlayerSide", side, false, false);
+		// The old reports were made for the other side.
+		CleanTree(hub.tree.root);
+		hub.tree.node.table.autopopulate(hub.tree.node);
+		if (resume && resume !== "halt") hub.set_behaviour(resume);
+		this.last_draw_key = null;
+	},
+
+	side_html: function(node) {
+		if (!hub.engine.known("PlayerSide")) return "";
+		let side = config.hce_follow_flip ? "Board" : (["White", "Black"].includes(config.hce_player_side) ? config.hce_player_side : "Side to move");
+		let html = [`<div class="hce_side">I play: `];
+		for (let [value, label] of [["Side to move", "Side to move"], ["White", "White"], ["Black", "Black"], ["Board", "Side at the bottom"]]) {
+			html.push(`<span class="hce_sidebtn${side === value ? " hce_sidebtn_on" : ""}" data-hce="side" data-side="${value}">${label}</span>`);
+		}
+		html.push(HceHelp("Which side you prepare for. White or Black: the engine always plays for that side. When it is your opponent's turn, the panel shows what they are likely to play, how often they go wrong, and your best answer. Side at the bottom: follows the board, so flipping the board (Ctrl+F) switches sides. Side to move: the engine plays for whoever is to move, as before."));
+		let effective = this.player_side();
+		if (node && effective !== "Side to move") {
+			let to_move = node.board.active === "w" ? "White" : "Black";
+			html.push(`<span class="hce_dim"> · ${to_move === effective ? "your move" : "opponent's move"}</span>`);
+		}
+		html.push(`</div>`);
+		return html.join("");
+	},
+
+	// The opponent is to move: their likely moves, and your answers.
+
+	draw_opponent_turn: function(node, html) {
+		let hce = node.table.hce;
+		let pick = hce.pick;
+		let board = node.board;
+		let any = Object.values(hce.moves)[0];
+		let lim = any && any.lim ? any.lim : {good: 10, loose: 20, hard: 40};
+
+		html.push(`<div class="hce_status">Style <b>${HceEscape(pick.style)}</b> · ${pick.nodes} nodes</div>`);
+		html.push(this.progress_line(node));
+
+		let rows = Object.values(hce.moves);
+		rows.sort((a, b) => (b.p || 0) - (a.p || 0) || b.n - a.n);
+		if (!this.show_all) {
+			rows = rows.filter((r, i) => i < 3 || r.n > 0 || (r.p || 0) >= 0.01 || r.m === pick.sf);
+		}
+		let total_n = 0;
+		for (let r of Object.values(hce.moves)) total_n += r.n;
+
+		let likely = hce.moves[pick.likely];
+		html.push(`<div class="hce_pick">`);
+		html.push(HceCaption(`It is your opponent's turn. These are the moves they are likely to play, according to Maia at their rating, and what each means for you.`));
+		html.push(`<div class="hce_pickline">`);
+		if (likely) html.push(`<span class="hce_chip hce_chip_pick">Most likely: ${HceEscape(this.san(board, likely.m))} (${HcePct(likely.p)}%)</span>`);
+		if (pick.sf) html.push(`<span class="hce_chip hce_chip_sf">Their best (Stockfish): ${HceEscape(this.san(board, pick.sf))}</span>`);
+		html.push(`</div>`);
+		let facts = [];
+		if (typeof pick.err === "number") facts.push(`Chance they go wrong right now (lose more than ${lim.good} points): <b>${HcePct(pick.err)}%</b>`);
+		if (typeof pick.us === "number") facts.push(`Your expected score against this opponent: <b>${HceScoreCell(pick.us)}</b>`);
+		html.push(`<div class="hce_why">${facts.join("<br>")}</div>`);
+		html.push(`</div>`);
+
+		html.push(HceCaption(`Click a row to see the position after it on the board (double-click plays it). Hover a column name for what it means.`));
+		html.push(`<table class="hce_table"><thead><tr>`);
+		html.push(`<th title="The opponent's move. SF = their best move by Stockfish.">Move</th>`);
+		html.push(`<th title="How likely a human of the OPPONENT's rating plays this move here, according to Maia.">They play it<span class="hce_q">?</span></th>`);
+		html.push(`<th title="How many points of winning chances the move gives away compared with their best move (search, or Stockfish where the search did not look). Red = more than ${lim.good} points: a mistake.">Gives away<span class="hce_q">?</span></th>`);
+		html.push(`<th title="Stockfish's evaluation after the move, from YOUR side, in pawns.">SF<span class="hce_q">?</span></th>`);
+		html.push(`<th title="Your expected score after the move, against the modelled opponent: 50% = even.">Your score<span class="hce_q">?</span></th>`);
+		html.push(`<th title="The answer the engine likes most for you after this move.">Your answer<span class="hce_q">?</span></th>`);
+		html.push(`<th title="After the move: how likely you are to find a good answer (Maia at your rating). HIGH = easy to play for you.">Ease<span class="hce_q">?</span></th>`);
+		html.push(`<th title="How much of its thinking the engine spent on this move. It follows the likely moves, so this tracks the probability.">Search<span class="hce_q">?</span></th>`);
+		html.push(`</tr></thead><tbody>`);
+		for (let r of rows) {
+			let classes = ["hce_row"];
+			if (r.m === this.hover_move) classes.push("hce_row_hover");
+			if (r.m === this.selected_move) classes.push("hce_row_selected");
+			let marks = "";
+			if (r.m === pick.sf) marks += `<span class="hce_mark hce_mark_sf" title="Their best move by Stockfish">SF</span>`;
+			let lost = typeof r.loss === "number" ? r.loss * 50 : null;
+			let lost_cell = lost === null ? "–" : `<span class="${lost > lim.good ? "hce_bad" : ""}">${lost.toFixed(0)}</span>`;
+			let after = this.after(board, [r.m]);
+			let ans = r.ans && after ? this.san(after, r.ans) : "";
+			html.push(`<tr class="${classes.join(" ")}" data-move="${HceEscape(r.m)}">`);
+			html.push(`<td class="hce_move">${HceEscape(this.san(board, r.m))} ${marks}</td>`);
+			html.push(`<td>${HceBar(r.p, "hce_bar_own")}</td>`);
+			html.push(`<td>${lost_cell}</td>`);
+			html.push(`<td>${HcePawns(r.sf)}</td>`);
+			html.push(`<td>${HceScoreCell(r.q)}</td>`);
+			html.push(`<td>${HceEscape(ans)}</td>`);
+			html.push(`<td>${HceBar(r.ease, "hce_bar_ease")}</td>`);
+			html.push(`<td>${total_n > 0 ? HcePct(r.n / total_n) + "%" : ""}</td>`);
+			html.push(`</tr>`);
+		}
+		html.push(`</tbody></table>`);
+		html.push(`<div class="hce_tablefoot"><span class="hce_link" data-hce="showall">${this.show_all ? "Show fewer moves" : "Show all moves"}</span></div>`);
+		if (node.table.hce_note) {
+			html.push(`<div class="hce_note">${HceEscape(node.table.hce_note)}</div>`);
+		}
+	},
+
 	why_text: function(node) {
 
 		let hce = node.table.hce;
@@ -547,6 +665,7 @@ let human_view_props = {
 		let key = [node.id, node.table.hce_version, this.hover_move, this.selected_move, this.show_all,
 			this.settings_open, this.help_open, node.table.hce_note, hub.engine.filepath, this.progress_version,
 			hub.engine.ever_received_readyok, !!hub.engine.search_running.node, config.behaviour,
+			config.hce_player_side, config.hce_follow_flip, config.flip,
 			this.progress_for(node) && this.progress_for(node).sf && this.progress_for(node).sf.state !== "done" ? Math.floor(performance.now() / 250) : 0].join("|");
 
 		if (key === this.last_draw_key) return;
@@ -574,12 +693,19 @@ let human_view_props = {
 		html.push(`<div class="hce_header"><span class="hce_title">Human view</span><span>`);
 		html.push(`<span class="hce_button" data-hce="help">What do these numbers mean?</span>`);
 		html.push(`<span class="hce_button" data-hce="settings">Engine settings</span></span></div>`);
+		html.push(this.side_html(node));
 
 		if (!hce || !hce.pick) {
 			html.push(this.progress_html(node));
 			if (node.table.hce_note) {
 				html.push(`<div class="hce_note">${HceEscape(node.table.hce_note)}</div>`);
 			}
+			hce_panel.innerHTML = html.join("");
+			return;
+		}
+
+		if (hce.pick.turn === "opp") {
+			this.draw_opponent_turn(node, html);
 			hce_panel.innerHTML = html.join("");
 			return;
 		}
@@ -912,6 +1038,14 @@ let human_view_props = {
 		}
 		if (action === "apply_settings") {
 			this.apply_settings();
+			return;
+		}
+		if (action === "side") {
+			let side = target.dataset.side;
+			config.hce_follow_flip = side === "Board";
+			if (side !== "Board") config.hce_player_side = side;
+			hub.save_config();
+			this.side_changed();
 			return;
 		}
 		if (action === "settings_page") {
@@ -1353,6 +1487,12 @@ let human_view_props = {
 			if (r.m === hce.pick.m) tags.push("engine");
 			if (r.m === hce.pick.sf) tags.push("Stockfish");
 			if (r.m === hce.pick.lc0) tags.push("Lc0 net");
+			if (r.turn === "opp") {
+				lines.push(`<div class="hce_tt_move">${HceEscape(this.san(node.board, r.m))}</div>` +
+					`<div>They play it ${HcePct(r.p)}% · gives away ${typeof r.loss === "number" ? (r.loss * 50).toFixed(0) + " points" : "–"}</div>` +
+					`<div>SF ${HcePawns(r.sf) || "–"} for you · your score ${HceScore(r.q) || "–"}%</div>`);
+				continue;
+			}
 			lines.push(`<div class="hce_tt_move">${HceEscape(this.san(node.board, r.m))}${tags.length ? " <span class='hce_dim'>(" + tags.join(", ") + ")</span>" : ""}</div>` +
 				`<div>Engine ${HceScore(r.q) || "–"}% · SF ${HcePawns(r.sf) || "–"} · Lc0 ${HceScore(r.v) || "–"}%</div>` +
 				`<div>You find it ${typeof r.own === "number" ? HcePct(r.own) + "%" : "–"} · Opp. mistake ${typeof r.err === "number" ? HcePct(r.err) + "%" : "–"} · Ease ${typeof r.ease === "number" ? HcePct(r.ease) + "%" : "–"}</div>`);

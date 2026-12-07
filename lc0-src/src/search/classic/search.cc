@@ -210,6 +210,13 @@ Search::Search(const NodeTree& tree, Backend* backend,
                         params_.GetNoiseAlpha());
     root_unsorted_ = true;
   }
+  {
+    const std::optional<bool> player_black = params_.GetPlayerIsBlack();
+    engine_is_black_ = player_black.value_or(played_history_.IsBlackToMove());
+    opponent_at_root_ = opponent_backend_ &&
+                        engine_is_black_ != played_history_.IsBlackToMove();
+    if (!opponent_backend_) engine_is_black_ = played_history_.IsBlackToMove();
+  }
   if (params_.GetExplainMoves()) {
     std::ostringstream oss;
     oss << "{\"stage\":\"start\",\"opp\":"
@@ -220,7 +227,9 @@ Search::Search(const NodeTree& tree, Backend* backend,
         << ",\"filtered\":"
         << (searchmoves_.empty() && root_move_filter_.empty() ? "false"
                                                               : "true")
-        << ",\"tree\":" << initial_visits_ << "}";
+        << ",\"tree\":" << initial_visits_ << ",\"side\":\""
+        << (engine_is_black_ ? "black" : "white") << "\",\"turn\":\""
+        << (opponent_at_root_ ? "opponent" : "player") << "\"}";
     SendStatus(oss.str());
   }
   if (opponent_backend_ && searchmoves_.empty() && root_move_filter_.empty()) {
@@ -889,7 +898,224 @@ void Search::SendExplanation() {
   last_explanation_time_ += 4 * last_explanation_ms_;
 }
 
+// The opponent is to move at the root (PlayerSide): for each of its moves,
+// how likely it is (the opponent model's probability, on the edges), how much
+// it loses against the opponent's best, and what then happens for the player:
+// the expected score, the answer the search likes most, and how easily a
+// human of the player's rating finds a good answer. Values are from the
+// player's side.
+void Search::SendOpponentTurnLines() {
+  const bool black_to_move = played_history_.IsBlackToMove();
+  const float draw_root = GetDrawScore(false);
+  const float draw_odd = GetDrawScore(true);
+  const float good_q = params_.GetExplainGoodLoss() / 50.0f;
+  constexpr float kGoodMoveQ = 0.1f;
+  constexpr size_t kEaseMoves = 8;
+  auto name = [](Move move, bool flip) {
+    if (flip) move.Flip();
+    return move.ToString(true);
+  };
+  struct Row {
+    Move move;
+    uint32_t n = 0;
+    float p = 0.0f;
+    std::optional<float> q, v, loss;  // q, v: the opponent's side.
+    std::optional<int> sf;            // The opponent's side.
+    const Node* ours = nullptr;
+    std::optional<Move> answer;
+    float answer_share = 0.0f;
+    std::optional<float> ease;
+  };
+  std::vector<Row> rows;
+  // The opponent's best by the search, among replies with some visits.
+  const uint32_t min_n = std::max<uint32_t>(2, root_node_->GetN() / 100);
+  float best = -2.0f;
+  for (const auto& edge : root_node_->Edges()) {
+    if (edge.GetN() >= min_n) best = std::max(best, edge.GetQ(0.0f, draw_root));
+  }
+  if (best <= -2.0f) {
+    for (const auto& edge : root_node_->Edges()) {
+      if (edge.GetN() > 0) best = std::max(best, edge.GetQ(0.0f, draw_root));
+    }
+  }
+  for (const auto& edge : root_node_->Edges()) {
+    Row row;
+    row.move = edge.GetMove();
+    row.n = edge.GetN();
+    row.p = edge.GetP();
+    if (row.n > 0) {
+      row.q = edge.GetQ(0.0f, draw_root);
+      if (best > -2.0f) row.loss = std::max(0.0f, best - *row.q);
+    }
+    // The main network's own value after the move, from the player's side,
+    // who is to move there.
+    const Node* child = edge.node();
+    if (child && child->IsTerminal()) {
+      row.v = -child->GetQ(draw_root);
+    } else if (child && child->GetN() > 0) {
+      auto history = GetPositionHistoryAtNode(child);
+      std::optional<EvalResult> nneval = backend_->GetCachedEvaluation(
+          EvalPosition{history.GetPositions(), {}, EngineToMove(history)});
+      if (nneval) row.v = nneval->q;
+    }
+    for (const auto& [move, score] : stockfish_scores_) {
+      if (move == row.move) row.sf = score;
+    }
+    const Node* ours = edge.node();
+    if (ours && !ours->IsTerminal() && ours->HasChildren()) {
+      const EdgeAndNode mine = MostVisited(ours);
+      if (mine) {
+        row.answer = mine.GetMove();
+        row.answer_share =
+            ours->GetN() > 1 ? static_cast<float>(mine.GetN()) / (ours->GetN() - 1)
+                             : 0.0f;
+        row.ours = ours;
+      }
+    }
+    rows.push_back(row);
+  }
+  // Where the loss by the search is unknown, Stockfish's says it.
+  int sf_best = -100000;
+  for (const auto& row : rows) {
+    if (row.sf) sf_best = std::max(sf_best, *row.sf);
+  }
+  // Ease of the answer, for the likeliest moves.
+  if (player_backend_) {
+    std::vector<size_t> order(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(),
+                     [&](size_t a, size_t b) { return rows[a].p > rows[b].p; });
+    std::vector<size_t> asked;
+    std::vector<MoveList> moves;
+    std::vector<PositionHistory> histories;
+    for (size_t i : order) {
+      if (asked.size() >= kEaseMoves) break;
+      const Node* ours = rows[i].ours;
+      if (!ours || ours->GetN() < 3) continue;
+      asked.push_back(i);
+      histories.push_back(GetPositionHistoryAtNode(ours));
+      moves.push_back(histories.back().Last().GetBoard().GenerateLegalMoves());
+    }
+    std::vector<EvalPosition> positions;
+    for (size_t k = 0; k < asked.size(); ++k) {
+      positions.push_back(EvalPosition{histories[k].GetPositions(), moves[k]});
+    }
+    std::vector<EvalResult> results;
+    if (!positions.empty()) {
+      try {
+        results = player_backend_->EvaluateBatch(positions);
+      } catch (const std::exception& e) {
+        LOGFILE << "ExplainMoves: player model failed: " << e.what();
+      }
+    }
+    if (results.size() == positions.size()) {
+      for (size_t k = 0; k < asked.size(); ++k) {
+        Row& row = rows[asked[k]];
+        const auto& p = results[k].p;
+        float top = -2.0f;
+        uint32_t most = 0;
+        for (const auto& e : row.ours->Edges()) {
+          if (e.GetN() > most) {
+            most = e.GetN();
+            top = e.GetQ(0.0f, draw_odd);
+          }
+        }
+        if (most == 0) continue;
+        float good = 0.0f;
+        for (const auto& e : row.ours->Edges()) {
+          if (e.GetN() == 0 || top - e.GetQ(0.0f, draw_odd) >= kGoodMoveQ) {
+            continue;
+          }
+          for (size_t m = 0; m < moves[k].size() && m < p.size(); ++m) {
+            if (moves[k][m] == e.GetMove()) good += p[m];
+          }
+        }
+        row.ease = good;
+      }
+    }
+  }
+
+  std::vector<ThinkingInfo> infos;
+  float err = 0.0f, err_known = 0.0f;
+  for (const auto& row : rows) {
+    std::optional<float> loss = row.loss;
+    if (!loss && row.sf && sf_best > -100000) {
+      // About 1 Q per 3 pawns near equality; enough to sort out blunders.
+      loss = std::min(2.0f, (sf_best - *row.sf) / 300.0f);
+    }
+    if (loss) {
+      err_known += row.p;
+      if (*loss > good_q) err += row.p;
+    }
+    std::ostringstream oss;
+    oss << "HCE move {\"m\":" << JsonString(name(row.move, black_to_move))
+        << ",\"turn\":\"opp\",\"n\":" << row.n;
+    JsonNumber(&oss, "p", row.p, 4);
+    JsonNumber(&oss, "q", row.q ? std::optional<double>(-*row.q) : std::nullopt, 4);
+    JsonNumber(&oss, "v", row.v, 4);
+    JsonNumber(&oss, "loss", loss, 4);
+    oss << ",\"sf\":";
+    if (row.sf) {
+      oss << -*row.sf;
+    } else {
+      oss << "null";
+    }
+    oss << ",\"ans\":"
+        << (row.answer ? JsonString(name(*row.answer, !black_to_move)) : "null");
+    JsonNumber(&oss, "ans_n", row.answer ? std::optional<double>(row.answer_share)
+                                         : std::nullopt, 3);
+    JsonNumber(&oss, "ease", row.ease, 4);
+    oss << ",\"lim\":{\"good\":" << params_.GetExplainGoodLoss()
+        << ",\"loose\":" << params_.GetExplainLooseLoss()
+        << ",\"hard\":" << params_.GetExplainHardShare() << "}}";
+    ThinkingInfo info;
+    info.comment = oss.str();
+    infos.push_back(std::move(info));
+  }
+  // The likeliest move, the opponent's best by Stockfish and by the search.
+  const Row* likely = nullptr;
+  const Row* sf_top = nullptr;
+  const Row* searched = nullptr;
+  for (const auto& row : rows) {
+    if (!likely || row.p > likely->p) likely = &row;
+    if (row.sf && (!sf_top || *row.sf > *sf_top->sf)) sf_top = &row;
+    if (row.n > 0 && (!searched || row.n > searched->n)) searched = &row;
+  }
+  if (likely) {
+    std::ostringstream oss;
+    oss << "HCE pick {\"turn\":\"opp\",\"m\":"
+        << JsonString(name((searched ? searched : likely)->move, black_to_move))
+        << ",\"likely\":" << JsonString(name(likely->move, black_to_move))
+        << ",\"sf\":"
+        << (sf_top ? JsonString(name(sf_top->move, black_to_move)) : "null")
+        << ",\"lc0\":null,\"obj\":\"opponent\"";
+    JsonNumber(&oss, "err", err_known > 0 ? std::optional<double>(err / err_known)
+                                          : std::nullopt, 4);
+    JsonNumber(&oss, "known", err_known, 4);
+    // The expected score for the player: the root's value is the opponent's.
+    JsonNumber(&oss, "us",
+               root_node_->GetN() > 0
+                   ? std::optional<double>(root_node_->GetWL())
+                   : std::nullopt,
+               4);
+    oss << ",\"style\":" << JsonString(params_.GetStyleName())
+        << ",\"ease_w\":" << std::fixed << std::setprecision(2)
+        << params_.GetPlayerEase()
+        << ",\"maxloss\":" << params_.GetSoundnessMaxLoss()
+        << ",\"player\":" << (player_backend_ ? "true" : "false")
+        << ",\"nodes\":" << root_node_->GetN() << "}";
+    ThinkingInfo info;
+    info.comment = oss.str();
+    infos.push_back(std::move(info));
+  }
+  uci_responder_->OutputThinkingInfo(&infos);
+}
+
 void Search::SendExplanationLines() {
+  if (opponent_at_root_) {
+    SendOpponentTurnLines();
+    return;
+  }
   const bool black_to_move = played_history_.IsBlackToMove();
   const float draw_root = GetDrawScore(false);
   const float draw_odd = GetDrawScore(true);
@@ -1377,7 +1603,7 @@ void Search::ExportTree() const REQUIRES(nodes_mutex_) {
   // The opponent model chooses the moves at nodes of these depths, counting
   // the root as 1 (see SearchWorker::OpponentModelAt).
   auto opponent_at = [&](int depth) {
-    return opponent_backend_ && depth % 2 == 0 &&
+    return opponent_backend_ && (depth % 2 == 0) != opponent_at_root_ &&
            (horizon == 0 || depth <= horizon);
   };
   auto to_tactics_move = [](Move move) {
@@ -1961,7 +2187,8 @@ void Search::UpdateRootHalving() {
     // scouting, the root uses Lc0's usual rule, which also tries moves the
     // main network rates low: a rook sacrifice mating in 2, with a prior of
     // 1.5%, was otherwise never a candidate and never searched.
-    if (!opponent_backend_ || params_.GetOpponentRootCandidates() < 2) {
+    if (!opponent_backend_ || params_.GetOpponentRootCandidates() < 2 ||
+        opponent_at_root_) {
       halving.initialized = true;
       return;
     }
@@ -2217,7 +2444,8 @@ void Search::ApplySoundnessFloor() {
   for (size_t i = 0; i < legal.size(); ++i) {
     stockfish_scores_.emplace_back(legal[i], (*scores)[i]);
   }
-  if (!floor_on) return;
+  // The opponent's moves are not ours to filter.
+  if (!floor_on || opponent_at_root_) return;
   MoveList kept;
   std::ostringstream dropped;
   int dropped_count = 0;
@@ -3376,7 +3604,7 @@ void SearchWorker::PickNodesToExtendTask(
         const int wide = std::min<int>(params_.GetOpponentWideCandidates(),
                                        max_needed);
         if (search_->opponent_backend_ && !is_root_node && wide > 1 &&
-            depth % 2 == 1 &&
+            OurDepth(depth) &&
             node->GetN() >=
                 static_cast<uint32_t>(params_.GetOpponentWideVisits())) {
           for (int idx = cache_filled_idx + 1; idx < wide; ++idx) {
@@ -4041,7 +4269,7 @@ void SearchWorker::DoBackupUpdateSingleNode(
     if ((best_lean > 0.0f || cautious || ease > 0.0f || probability_backup) &&
         !n->IsTerminal() &&
         WithinHorizon(parent_depth + 1)) {
-      const bool our_node = (parent_depth + 1) % 2 == 1;
+      const bool our_node = OurDepth(parent_depth + 1);
       double weighted_wl = 0.0;
       uint32_t visits = 0;
       uint32_t most_visits = 0;
