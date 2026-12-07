@@ -236,8 +236,7 @@ Search::Search(const NodeTree& tree, Backend* backend,
   if (opponent_backend_ && searchmoves_.empty() && root_move_filter_.empty()) {
     ApplySoundnessFloor();
   }
-  if (opponent_backend_ && !player_backend_ &&
-      params_.GetPlayerEaseAny() > 0.0f) {
+  if (opponent_backend_ && !player_backend_ && EaseAny() > 0.0f) {
     std::vector<ThinkingInfo> info(1);
     info.back().comment =
         "PlayerEase is off: set PlayerModelWeights, or use a Maia-3 (.onnx) "
@@ -1227,6 +1226,9 @@ void Search::SendOpponentTurnLines() {
                 ? "true"
                 : "false")
         << ",\"maxloss\":" << params_.GetSoundnessMaxLoss()
+        << ",\"floor\":" << params_.GetWinningFloor()
+        << ",\"floor_on\":" << (winning_floor_best_ ? "true" : "false")
+        << ",\"floor_ease\":" << winning_floor_ease_
         << ",\"player\":" << (player_backend_ ? "true" : "false")
         << ",\"nodes\":" << root_node_->GetN() << "}";
     ThinkingInfo info;
@@ -1714,6 +1716,9 @@ void Search::SendExplanationLines() {
                 ? "true"
                 : "false")
         << ",\"maxloss\":" << params_.GetSoundnessMaxLoss()
+        << ",\"floor\":" << params_.GetWinningFloor()
+        << ",\"floor_on\":" << (winning_floor_best_ ? "true" : "false")
+        << ",\"floor_ease\":" << winning_floor_ease_
         << ",\"player\":" << (player_backend_ ? "true" : "false")
         << ",\"nodes\":" << root_node_->GetN() << "}";
     ThinkingInfo info;
@@ -2505,8 +2510,10 @@ void Search::ApplySoundnessFloor() {
   const int max_loss = params_.GetSoundnessMaxLoss();
   const int min_eval = params_.GetSoundnessMinEval();
   // Both at their limits: no floor. ExplainMoves still wants the scores.
-  const bool floor_on =
-      max_loss < kSoundnessNoLimit || min_eval > -kSoundnessNoLimit;
+  const int winning_floor = params_.GetWinningFloor();
+  const bool winning_on = winning_floor > 0 && winning_floor < kSoundnessNoLimit;
+  const bool floor_on = max_loss < kSoundnessNoLimit ||
+                        min_eval > -kSoundnessNoLimit || winning_on;
   const bool explain = params_.GetExplainMoves();
   if (!floor_on && !explain) return;
   const std::string path = params_.GetOpponentStockfishPath();
@@ -2578,6 +2585,13 @@ void Search::ApplySoundnessFloor() {
   }
   // The opponent's moves are not ours to filter.
   if (!floor_on || opponent_at_root_) return;
+  // Winning floor: above it, a win is a win, so every move staying above it
+  // is good enough and the search counts on the moves you would find.
+  const bool winning = winning_on && best >= winning_floor;
+  if (winning) {
+    winning_floor_best_ = best;
+    winning_floor_ease_ = params_.GetWinningFloorEase();
+  }
   MoveList kept;
   std::ostringstream dropped;
   int dropped_count = 0;
@@ -2585,7 +2599,8 @@ void Search::ApplySoundnessFloor() {
     const int score = (*scores)[i];
     const bool sound =
         score == best ||
-        (best - score <= max_loss && score >= min_eval);
+        (winning ? score >= winning_floor
+                 : best - score <= max_loss && score >= min_eval);
     if (sound) {
       kept.push_back(legal[i]);
     } else if (dropped_count++ < 8) {
@@ -2593,7 +2608,10 @@ void Search::ApplySoundnessFloor() {
     }
   }
   std::ostringstream oss;
-  oss << "Soundness floor: Stockfish best " << best << " cp; kept "
+  oss << (winning ? "Winning floor " + std::to_string(winning_floor) +
+                        " cp: Stockfish best "
+                  : std::string("Soundness floor: Stockfish best "))
+      << best << " cp; kept "
       << kept.size() << " of " << legal.size() << " moves";
   if (dropped_count > 0) {
     oss << "; dropped" << dropped.str() << (dropped_count > 8 ? " ..." : "");
@@ -3099,7 +3117,7 @@ void SearchWorker::InitializeIteration(
                               ? search_->opponent_backend_->CreateComputation()
                               : nullptr;
   player_computation_ = search_->player_backend_ &&
-                                params_.GetPlayerEaseAny() > 0.0f
+                                search_->EaseAny() > 0.0f
                             ? search_->player_backend_->CreateComputation()
                             : nullptr;
   minibatch_.clear();
@@ -4351,7 +4369,7 @@ void SearchWorker::DoBackupUpdateSingleNode(
   const bool cautious = caution > 0.0f || caution_ahead > 0.0f;
   // Human-centered engine: see PlayerEase.
   const bool ease_any =
-      player_computation_ && params_.GetPlayerEaseAny() > 0.0f;
+      player_computation_ && search_->EaseAny() > 0.0f;
   const bool probability_backup =
       search_->opponent_backend_ && params_.GetOpponentProbabilityBackup();
   const bool stockfish_floor = search_->opponent_backend_ &&

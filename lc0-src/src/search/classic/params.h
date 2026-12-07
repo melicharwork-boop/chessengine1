@@ -354,6 +354,11 @@ class SearchParams : public BaseSearchParams {
     return options_.Get<int>(kSoundnessMinEvalId);
   }
   int GetSoundnessDepth() const { return options_.Get<int>(kSoundnessDepthId); }
+  // Human-centered engine: the winning floor (see Search::ApplySoundnessFloor).
+  int GetWinningFloor() const { return options_.Get<int>(kWinningFloorId); }
+  float GetWinningFloorEase() const {
+    return options_.Get<float>(kWinningFloorEaseId);
+  }
   int GetSoundnessTimeMs() const {
     return options_.Get<int>(kSoundnessTimeMsId);
   }
@@ -430,6 +435,8 @@ class SearchParams : public BaseSearchParams {
   static const OptionId kOpponentTacticsId;
   static const OptionId kSoundnessMaxLossId;
   static const OptionId kSoundnessMinEvalId;
+  static const OptionId kWinningFloorId;
+  static const OptionId kWinningFloorEaseId;
   static const OptionId kSoundnessDepthId;
   static const OptionId kSoundnessTimeMsId;
   static const OptionId kPlayerEaseId;

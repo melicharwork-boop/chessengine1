@@ -18,6 +18,8 @@
 
 #include "search/classic/uci_engine.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -295,7 +297,14 @@ std::optional<std::vector<int>> UciEngine::Score(
       }
     }
     if (!has_score || bound || move.empty()) continue;
-    scores[move] = kind == "mate" ? (value > 0 ? kMateCp : -kMateCp) : value;
+    // A mate keeps its distance: mate in N moves is 10000 - N, being mated
+    // in N is -(10000 - N) (N up to 99), so short mates sort first.
+    if (kind == "mate") {
+      const int n = std::min(std::abs(value), 99);
+      scores[move] = value > 0 ? kMateCp - n : -(kMateCp - n);
+    } else {
+      scores[move] = value;
+    }
   }
   std::vector<int> result;
   result.reserve(moves.size());

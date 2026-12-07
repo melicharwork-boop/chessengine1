@@ -720,6 +720,21 @@ const OptionId SearchParams::kSoundnessMinEvalId{
     "Soundness floor: moves Stockfish scores below this many centipawns, for "
     "the side to move, are never played, unless no move scores higher. "
     "-10000 turns this limit off."};
+const OptionId SearchParams::kWinningFloorId{
+    "winning-floor", "WinningFloor",
+    "Winning floor, in centipawns for the side to move: when Stockfish's best "
+    "move scores at least this much, every move that also stays at or above "
+    "it counts as good enough (a win is a win: +6 or +5 matters little), and "
+    "the search prefers the move that keeps you above it most easily (see "
+    "WinningFloorEase) over a sharp line only perfect play holds. Moves that "
+    "drop below it are never played. 300 = +3.00. 0 turns this off. Needs "
+    "OpponentStockfishPath."};
+const OptionId SearchParams::kWinningFloorEaseId{
+    "winning-floor-ease", "WinningFloorEase",
+    "Winning floor: how much the search counts on the moves you would likely "
+    "play yourself, rather than the best ones, while you are above the "
+    "winning floor (like PlayerEase, which it replaces when higher). 1 = "
+    "fully, 0 = not at all. Needs PlayerModelWeights or a Maia-3 model."};
 const OptionId SearchParams::kSoundnessDepthId{
     "soundness-depth", "SoundnessDepth",
     "Soundness floor: Stockfish's search depth for scoring the moves."};
@@ -970,6 +985,8 @@ void SearchParams::Populate(OptionsParser* options) {
   options->Add<FloatOption>(kOpponentEngineMixId, 0.0f, 1.0f) = 0.0f;
   options->Add<FloatOption>(kOpponentTacticsId, 0.0f, 1.0f) = 0.25f;
   options->Add<IntOption>(kSoundnessMaxLossId, 0, kSoundnessNoLimit) = 100;
+  options->Add<IntOption>(kWinningFloorId, 0, kSoundnessNoLimit) = 300;
+  options->Add<FloatOption>(kWinningFloorEaseId, 0.0f, 1.0f) = 0.8f;
   options->Add<IntOption>(kSoundnessMinEvalId, -kSoundnessNoLimit,
                           kSoundnessNoLimit) = -kSoundnessNoLimit;
   options->Add<IntOption>(kSoundnessDepthId, 1, 60) = 14;
