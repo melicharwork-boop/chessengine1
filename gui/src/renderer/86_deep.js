@@ -897,6 +897,7 @@ const DeepCore = {
 			j.after_sf = j.sf_played;
 			// Good moves and the chance that I find one.
 			let good = qs.filter(x => q_max - x.q <= good_q);
+			j.q_max = q_max;
 			j.good = good.map(x => x.m);
 			j.good_chance = good.reduce((a, x) => a + (x.d.own || 0), 0);
 			j.played_good = j.good.includes(played);
@@ -949,7 +950,7 @@ const DeepCore = {
 	report: function(project, root, r, layer) {
 
 		layer = layer || this.layer_key(r, r.opp_rating_used);
-		let lists = {improve: [], traps: [], must_know: [], hard_me: [], opp_errors: [], opp_hard: [], deepened: []};
+		let lists = {my_errors: [], improve: [], traps: [], must_know: [], hard_me: [], opp_errors: [], opp_hard: [], deepened: []};
 		let counts = {me: {moves: 0, hard: 0, solved: 0, errors: 0}, opp: {moves: 0, hard: 0, solved: 0, errors: 0}};
 		let curve = [];
 		let missing = 0;
@@ -979,7 +980,8 @@ const DeepCore = {
 						j.deep_text = this.text_deepened(j, r);
 						lists.deepened.push(j);
 					}
-					if (main) curve.push({ply: curve.length + 1, label: j.label, mover: j.mover, q: j.after_q, sf: j.after_sf, node: child.id, fullmove: j.fullmove});
+					if (main) curve.push({ply: curve.length + 1, label: j.label, mover: j.mover, q: j.after_q, sf: j.after_sf, node: child.id, fullmove: j.fullmove,
+						good_chance: j.good_chance, ok: j.mover === "me" ? j.played_good : !j.mistake, legal: j.legal, good_n: (j.good || []).length});
 					this.classify(j, lists, counts, r);
 					// The same position for other opponent ratings.
 					j.compare = [];
@@ -999,6 +1001,7 @@ const DeepCore = {
 		visit(root, 1);
 
 		let top = r.top_n;
+		lists.my_errors.sort((a, b) => b.lost - a.lost);
 		lists.improve.sort((a, b) => b.gain - a.gain);
 		lists.traps.sort((a, b) => (b.trap_err - b.played_err) - (a.trap_err - a.played_err));
 		// One must-know item per position (your best move and your slip lead to the same lesson).
@@ -1045,7 +1048,14 @@ const DeepCore = {
 		}
 		if (j.mover === "me") {
 			if (!j.played_good && typeof j.gain === "number" && j.gain >= r.good_points) side.errors++;
-			if (typeof j.gain === "number" && j.gain >= r.flag_points && j.best !== j.played) {
+			// Your mistakes: the move played lost more than a good move may.
+			let lost = typeof j.q_max === "number" && typeof j.q_played === "number" ? (j.q_max - j.q_played) * 50 : null;
+			if (!j.played_good && lost !== null && lost > r.good_points) {
+				j.lost = lost;
+				j.blunder = lost > 2 * r.good_points;
+				j.err_text = this.text_my_error(j, r);
+				lists.my_errors.push(j);
+			} else if (typeof j.gain === "number" && j.gain >= r.flag_points && j.best !== j.played) {
 				j.text = this.text_improve(j, r);
 				lists.improve.push(j);
 			}
@@ -1478,6 +1488,18 @@ const DeepCore = {
 		return DeepSan(j.node.parent.board, move);
 	},
 
+	text_my_error: function(j, r) {
+		let best = j.best ? this.san_at(j, j.best) : null;
+		let s = `${j.blunder ? "Blunder" : "Mistake"}: ${j.san} lost ${Math.round(j.lost)} points (your practical chances ${Math.round(DeepPoints(j.q_max))}% → ${Math.round(DeepPoints(j.q_played))}%).`;
+		if (best) s += ` Better was ${best}.`;
+		if (typeof j.sf_best_cp === "number" && typeof j.sf_played === "number") {
+			s += ` Stockfish: ${(j.sf_best_cp / 100).toFixed(2)} → ${(j.sf_played / 100).toFixed(2)}.`;
+		}
+		s += ` ${j.good.length} of ${j.legal} moves kept the value; a ${Math.round(r.my_rating)} player finds one ${DeepPct(j.good_chance)} of the time.`;
+		if (j.in_prep) s += ` This is inside your prep (move ${j.fullmove} of ${r.prep_moves}).`;
+		return s;
+	},
+
 	text_improve: function(j, r) {
 		let best = this.san_at(j, j.best);
 		let s = `${j.san} kept ${Math.round(DeepPoints(j.q_played))}% practical chances; ${best} keeps ${Math.round(DeepPoints(j.best_q))}% (+${Math.round(j.gain)} points)`;
@@ -1559,6 +1581,12 @@ const DeepCore = {
 			if (!notes.has(node)) notes.set(node, {nag: "", comments: [], variations: []});
 			return notes.get(node);
 		};
+		for (let j of rep.lists.my_errors) {
+			let n = note(j.node);
+			n.nag = j.blunder ? "??" : "?";
+			n.comments.push(j.err_text);
+			if (j.best) n.variations.push(this.variation(j.best, j.best_d));
+		}
 		for (let j of rep.lists.improve) {
 			let n = note(j.node);
 			if (!n.nag) n.nag = j.gain >= 2 * r.good_points ? "?" : j.gain >= r.good_points ? "?!" : "";
@@ -1727,6 +1755,17 @@ function NewDeepView() {
 	dv.progress = null;
 	dv.stop_requested = false;
 	dv.open_details = new Set();	// report items whose details box is open
+	dv.collapsed = new Set();		// report sections folded away
+	dv.current_item = null;
+	if (typeof window !== "undefined") {
+		window.addEventListener("keydown", (event) => {
+			if (dv.mode !== "report" || event.ctrlKey || event.metaKey || event.altKey) return;
+			let ae = document.activeElement;
+			if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable)) return;
+			if (event.key === "n" || event.key === "N") { dv.step_item(1); event.preventDefault(); }
+			else if (event.key === "p" || event.key === "P") { dv.step_item(-1); event.preventDefault(); }
+		});
+	}
 	dv.message = "";
 	dv.last_html = null;
 	return dv;
@@ -1848,6 +1887,17 @@ let deep_view_props = {
 	},
 
 	change: function(target) {
+		if (target.dataset && target.dataset.noteKey && this.project) {
+			let notes = this.project.notes = this.project.notes || {};
+			let n = notes[target.dataset.noteKey] = notes[target.dataset.noteKey] || {};
+			if (target.dataset.noteField === "reviewed") n.reviewed = target.checked;
+			else n.note = target.value;
+			n.at = new Date().toISOString();
+			if (!n.reviewed && !n.note) delete notes[target.dataset.noteKey];
+			try { if (this.project_path) DeepCore.save(this.project, this.project_path); } catch (err) {}
+			this.draw(true);
+			return;
+		}
 		if (this.mode !== "dialog" || !target.dataset || !target.dataset.deep) return;
 		this.values[target.dataset.deep] = target.value;
 		this.draw(true);
@@ -2006,6 +2056,7 @@ let deep_view_props = {
 		html.push(`</div>`);
 		if (prep.added) html.push(`<div class="deep_resolved">${prep.added} lines added by deepening (the opponent's likely deviations and your answers).</div>`);
 		html.push(this.overview_html());
+		html.push(this.tree_map_html());
 
 		// 1. The lines.
 		html.push(`<div class="deep_section"><div class="deep_section_title">Your lines <span class="hce_dim">(${prep.lines.length})</span></div>`);
@@ -2025,14 +2076,15 @@ let deep_view_props = {
 		html.push(`</table></div>`);
 
 		let section = (title, caption, list, extra) => {
-			html.push(`<div class="deep_section"><div class="deep_section_title">${title} <span class="hce_dim">(${list.length})</span></div>`);
+			html.push(this.section_head(title, list.length));
+			if (this.collapsed.has(title)) { html.push(`</div>`); return; }
 			html.push(HceCaption(caption));
 			if (!list.length) html.push(`<div class="hce_dim">None.</div>`);
 			for (let x of list) {
 				let id = `${title}|${x.node.id}|${x.move || ""}`;
 				let open = this.open_details.has(id);
 				html.push(`<div class="deep_item${open ? " deep_item_open" : ""}" data-hce="deep_item" data-pos="1" data-node="${x.node.id}" data-id="${DeepEscape(id)}">`);
-				html.push(`<span class="deep_toggle">${open ? "▾" : "▸"}</span> <span class="deep_text">${DeepEscape(x.text || "")}</span>`);
+				html.push(`<span class="deep_toggle">${open ? "▾" : "▸"}</span> ${this.note_badge(x.move && x.child ? x.child : x.node, null)}<span class="deep_text">${DeepEscape(x.text || "")}</span>`);
 				if (extra) html.push(extra(x));
 				html.push(`</div>`);
 				if (open) html.push(x.move && x.child ? this.details_html(x.child, null, null) : this.details_html(x.node, null, x.st ? x.st.best : null));
@@ -2056,7 +2108,8 @@ let deep_view_props = {
 			if (open) html.push(this.details_html(j.node.parent, j.node.move, j.sf_best || null));
 		}
 		html.push(`</div>`);
-		html.push(`<div class="hce_dim">New ideas for your file (moves that are harder to answer) come with the next step, prep improvement. Click a line or a position to go there on the board.</div>`);
+		html.push(this.runs_html());
+		html.push(`<div class="hce_dim">N / P: next / previous item. New ideas for your file (moves that are harder to answer) come with the next step, prep improvement. Click a line or a position to go there on the board.</div>`);
 		return html.join("");
 	},
 
@@ -2089,6 +2142,7 @@ let deep_view_props = {
 
 		html.push(this.overview_html());
 		html.push(this.curve_svg(rep));
+		html.push(this.tree_map_html());
 
 		let c = rep.counts;
 		html.push(`<table class="deep_counts"><tr><th></th><th>Moves</th><th>Hard decisions</th><th>Solved</th><th>Mistakes</th></tr>`);
@@ -2097,7 +2151,8 @@ let deep_view_props = {
 		html.push(HceCaption(`Hard decision: good moves were less than ${r.hard_share}% likely for a player of that rating. Mistake: lost more than ${r.good_points} points of practical score. Your hard decisions inside your prep are listed as must-know moves instead.`));
 
 		let section = (title, caption, list, text_key, extra) => {
-			html.push(`<div class="deep_section"><div class="deep_section_title">${title} <span class="hce_dim">(${list.length})</span></div>`);
+			html.push(this.section_head(title, list.length));
+			if (this.collapsed.has(title)) { html.push(`</div>`); return; }
 			html.push(HceCaption(caption));
 			if (!list.length) html.push(`<div class="hce_dim">None.</div>`);
 			for (let j of list) {
@@ -2105,7 +2160,7 @@ let deep_view_props = {
 				let open = this.open_details.has(id);
 				html.push(`<div class="deep_item${open ? " deep_item_open" : ""}" data-hce="deep_item" data-node="${j.node.id}" data-id="${DeepEscape(id)}">`);
 				html.push(`<span class="deep_toggle">${open ? "▾" : "▸"}</span> `);
-				html.push(`<span class="deep_move">${DeepEscape(j.label)}</span>${j.main ? "" : ` <span class="hce_dim">(variation)</span>`} `);
+				html.push(`<span class="deep_move">${DeepEscape(j.label)}</span>${j.main ? "" : ` <span class="hce_dim">(variation)</span>`} ${this.note_badge(j.node.parent, j.node.move)}`);
 				html.push(`<span class="deep_text">${DeepEscape(j[text_key] || "")}</span>`);
 				if (extra) html.push(extra(j));
 				html.push(`</div>`);
@@ -2123,14 +2178,16 @@ let deep_view_props = {
 			let f = typeof rep.root_first === "number" ? Math.round(DeepPoints(rep.root_first)) : null;
 			html.push(`<div class="deep_resolved">${rep.added} lines added by deepening.${v !== null && f !== null ? ` Practical chances at the start: ${v}% after deepening (first look ${f}%).` : ""}</div>`);
 		}
+		section("Your mistakes", `Your moves that lost more than ${r.good_points} points of practical chances against the best move (over ${2 * r.good_points} = blunder). Red on the graph.`, rep.lists.my_errors, "err_text");
 		section("Likely lines (deepened)", `Where the game could have gone: the opponent's likely replies (over ${r.reply_min}%) and your answers, followed until a line is less than ${r.stop_below}% likely. Chances are counted from where the line leaves the PGN; values are backed up from the deepest positions.`, rep.lists.deepened, "deep_text");
-		section("Your missed chances", `Moves where another sound move (at most ${r.flag_cp} cp worse by Stockfish) gave at least ${r.flag_points} more points of practical chances.`, rep.lists.improve, "text");
+		section("Your missed chances", `Moves that were not mistakes, but where another sound move (at most ${r.flag_cp} cp worse by Stockfish) gave at least ${r.flag_points} more points of practical chances.`, rep.lists.improve, "text");
 		section("Traps you could have set", `Sound moves after which the opponent goes wrong at least ${r.trap_points} points more often than after the move played.`, rep.lists.traps, "trap_text", j => compare(j, "err"));
 		section("Must-know moves (what to prep)", `Positions where your likely move at your rating is worse than Stockfish's best by more than ${r.flag_cp} cp. Inside your prep, these are the moves to memorise.`, rep.lists.must_know, "must_text");
 		section("Your hard decisions (after your prep)", `Turns where good moves were hard to find for you.`, rep.lists.hard_me, "hard_text");
 		section("Opponent's mistakes", `Moves that lost more than ${r.good_points} points, with how likely the model thought they were.`, rep.lists.opp_errors, "text", j => compare(j, "good"));
 		section("Opponent survived a hard decision", `Turns where the opponent found a good move although good moves were unlikely.`, rep.lists.opp_hard, "hard_text", j => compare(j, "good"));
-		html.push(`<div class="hce_dim">Click a moment to go there on the board. Numbers come from the engine's search and are only as reliable as its depth; the second look uses more nodes for the moments listed here.</div>`);
+		html.push(this.runs_html());
+		html.push(`<div class="hce_dim">N / P: next / previous item. Click a moment to go there on the board. Numbers come from the engine's search and are only as reliable as its depth; the second look uses more nodes for the moments listed here.</div>`);
 		return html.join("");
 	},
 
@@ -2148,6 +2205,70 @@ let deep_view_props = {
 			cell("nodes searched", o.nodes >= 1e6 ? (o.nodes / 1e6).toFixed(1) + "M" : o.nodes >= 1e3 ? Math.round(o.nodes / 1e3) + "k" : o.nodes, "The engine's total search for these positions. More nodes = more reliable numbers.") +
 			cell("time", `${mins} min in ${o.runs} run${o.runs === 1 ? "" : "s"}`, "") +
 			`</div>`;
+	},
+
+	// The tree map: every analysed position as a block, one row per half-move from the start.
+	// A block's width is its share of games (the likely moves get most of the width), its
+	// colour your practical chances there (green good, red bad). Click a block to go there.
+	tree_map_html: function() {
+		let rep = this.report();
+		if (!rep) return "";
+		let project = this.project, root = hub.tree.root, layer = rep.layer;
+		let values = DeepCore.backup(project, root, rep.settings, layer);
+		let blocks = [];
+		let depth = 0;
+		let size = new Map();
+		let count = (node) => {
+			let n = 1;
+			for (let c of node.children) n += count(c);
+			size.set(node, n);
+			return n;
+		};
+		count(root);
+		let visit = (node, x0, x1, d) => {
+			depth = Math.max(depth, d);
+			let v = values.get(node);
+			blocks.push({node, x0, x1, d, v: v ? v.v : null});
+			if (!node.children.length) return;
+			// Width by the size of the analysis below each move, so every branch stays visible.
+			let ws = node.children.map(c => size.get(c));
+			let sum = ws.reduce((x, y) => x + y, 0);
+			let x = x0;
+			node.children.forEach((c, i) => {
+				let nx = x + (x1 - x0) * ws[i] / sum;
+				visit(c, x, nx, d + 1);
+				x = nx;
+			});
+		};
+		visit(root, 0, 1, 0);
+		let W = 340, rows = Math.max(1, depth), rh = Math.max(1.5, Math.min(5, 260 / rows)), H = rows * rh + 4;
+		let colour = v => {
+			if (typeof v !== "number") return "#3a3a3a";
+			let p = DeepPoints(v) / 100;		// 0..1
+			let t = Math.max(0, Math.min(1, (p - 0.35) / 0.3));		// 35% red ... 65% green
+			let r = Math.round(200 - 120 * t), gr = Math.round(80 + 120 * t), b = 80;
+			return `rgb(${r},${gr},${b})`;
+		};
+		let g = [];
+		for (let bl of blocks) {
+			if (bl.d === 0) continue;
+			let wpx = (bl.x1 - bl.x0) * W;
+			if (wpx < 0.25) continue;
+			let n = bl.node;
+			let tip = `${DeepCore.line_text([n])}${n.deep_added ? " (engine line)" : ""}` + (typeof bl.v === "number" ? ` · your practical chances ${Math.round(DeepPoints(bl.v))}%` : " · not analysed") +
+				` · ${size.get(n) - 1} positions analysed below it`;
+			g.push(`<rect x="${(bl.x0 * W).toFixed(2)}" y="${((bl.d - 1) * rh).toFixed(2)}" width="${Math.max(0.25, wpx - 0.15).toFixed(2)}" height="${(rh - 0.2).toFixed(2)}" fill="${colour(bl.v)}"` +
+				`${n.deep_added ? ' class="deep_tm_added"' : ""} data-hce="deep_goto_pos" data-node="${n.id}" data-tip="${DeepEscape(tip)}"></rect>`);
+		}
+		let open = this.show_tree_map;
+		let html = [`<div class="deep_section"><div class="deep_section_title"><span class="hce_link" data-hce="deep_treemap">${open ? "▾" : "▸"} Search tree map</span> <span class="hce_dim">(${blocks.length - 1} positions, ${depth} half-moves deep)</span></div>`];
+		if (open) {
+			html.push(HceCaption("Each row is one half-move from the start, top to bottom. A block is one position, as wide as the analysis below it, coloured by your practical chances there (green 65% or more, red 35% or less, grey not analysed); lighter blocks are the engine's added lines. Where a row splits into many blocks, the analysis branched; a long thin column is a single line followed deep. Hover for the numbers, click to go there."));
+			html.push(`<svg viewBox="0 0 ${W} ${H.toFixed(1)}" class="deep_treemap">${g.join("")}</svg>`);
+			html.push(`<div id="deep_readout_tm" class="deep_readout"></div>`);
+		}
+		html.push(`</div>`);
+		return html.join("");
 	},
 
 	// The recent analysis files in the analyses folder, newest first (read once per change).
@@ -2207,6 +2328,68 @@ let deep_view_props = {
 		return html.join("");
 	},
 
+	section_head: function(title, count) {
+		let closed = this.collapsed.has(title);
+		return `<div class="deep_section"><div class="deep_section_title"><span class="hce_link deep_collapse" data-hce="deep_collapse" data-sec="${DeepEscape(title)}">${closed ? "▸" : "▾"} ${title}</span> <span class="hce_dim">(${count})</span></div>`;
+	},
+
+	note_key: function(pos, move) {
+		return `${DeepKey(pos.board)}|${move || ""}`;
+	},
+
+	note_badge: function(pos, move) {
+		if (!this.project || !pos) return "";
+		let n = (this.project.notes || {})[this.note_key(pos, move)];
+		if (!n) return "";
+		let out = "";
+		if (n.reviewed) out += `<span class="deep_tag_good">reviewed</span> `;
+		if (n.note) out += `<span class="deep_tag_played" title="${DeepEscape(n.note)}">note</span> `;
+		return out;
+	},
+
+	notes_html: function(pos, move) {
+		let key = this.note_key(pos, move);
+		let n = (this.project.notes || {})[key] || {};
+		return `<div class="deep_notes"><label><input type="checkbox" data-note-key="${DeepEscape(key)}" data-note-field="reviewed"${n.reviewed ? " checked" : ""}> Reviewed</label>` +
+			`<textarea rows="2" placeholder="Your note on this moment (saved in the analysis file)" data-note-key="${DeepEscape(key)}" data-note-field="note">${DeepEscape(n.note || "")}</textarea></div>`;
+	},
+
+	runs_html: function() {
+		let runs = (this.project && this.project.runs) || [];
+		let title = "Runs";
+		let html = [this.section_head(title, runs.length)];
+		if (!this.collapsed.has(title) && runs.length) {
+			html.push(HceCaption("Every run on this file: when, with which settings and ratings, and what it did. Ratings and styles are kept as separate layers, so an older run's numbers are not lost."));
+			html.push(`<table class="deep_runs"><tr><th>Started</th><th>Settings</th><th>Positions</th><th>Lines added</th><th>Time</th><th></th></tr>`);
+			for (let run of runs.slice().reverse()) {
+				let st = run.settings || {};
+				let when = String(run.started || "").replace("T", " ").slice(0, 16);
+				let set = `${st.side || "?"} · opp. ${Math.round(st.opp_rating_used || st.opp_rating || 0)}${(st.compare || []).length ? " + " + st.compare.join(", ") : ""} · me ${Math.round(st.my_rating || 0)} · ${st.style || "?"} · prep ${st.prep_moves} · ${st.budget || ""} (${st.fast_nodes} nodes, SF ${st.sf_fast}/${st.sf_deep})`;
+				html.push(`<tr><td>${DeepEscape(when)}</td><td>${DeepEscape(set)}</td><td>${run.done || 0}</td><td>${run.added || 0}</td><td>${Math.round((run.seconds || 0) / 60)} min</td><td>${run.stopped ? DeepEscape("stopped: " + run.stopped) : ""}</td></tr>`);
+			}
+			html.push(`</table>`);
+		}
+		html.push(`</div>`);
+		return html.join("");
+	},
+
+	// N / P: the next or previous item of the report, with its details open.
+	step_item: function(dir) {
+		let panel = this.panel();
+		if (!panel) return;
+		let items = Array.from(panel.querySelectorAll(".deep_item[data-hce=deep_item]"));
+		if (!items.length) return;
+		let i = items.findIndex(el => el.dataset.id === this.current_item);
+		i = i < 0 ? (dir > 0 ? 0 : items.length - 1) : Math.max(0, Math.min(items.length - 1, i + dir));
+		let el = items[i];
+		this.current_item = el.dataset.id;
+		this.open_details = new Set([el.dataset.id]);
+		this.goto_node(parseInt(el.dataset.node, 10), el.dataset.pos === "1");
+		this.draw(true);
+		let again = Array.from(panel.querySelectorAll(".deep_item[data-hce=deep_item]")).find(x => x.dataset.id === this.current_item);
+		if (again) again.scrollIntoView({block: "nearest"});
+	},
+
 	// The details box under a report item: every move of the position with its numbers,
 	// how deeply it was searched, and buttons to explore it.
 	details_html: function(pos, played, best) {
@@ -2255,7 +2438,9 @@ let deep_view_props = {
 		if (best && entry && entry.moves[best]) html.push(`<span class="hce_button" data-hce="deep_line" data-node="${pos.id}" data-move="${best}">Show the better line (${DeepEscape(DeepSan(pos.board, best))})</span>`);
 		if (played && entry && entry.moves[played]) html.push(`<span class="hce_button" data-hce="deep_line" data-node="${pos.id}" data-move="${played}">Show what was played</span>`);
 		html.push(`<span class="hce_button" data-hce="deep_deeper" data-node="${pos.id}" title="Analyse this position with 4 times the nodes and a deeper Stockfish, then deepen the likely lines below it.">Search deeper here</span>`);
-		html.push(`</div></div>`);
+		html.push(`</div>`);
+		html.push(this.notes_html(pos, played));
+		html.push(`</div>`);
 		return html.join("");
 	},
 
@@ -2323,17 +2508,34 @@ let deep_view_props = {
 			if (x.fullmove === last_move || x.fullmove % step !== 0 && i !== 0) return;
 			last_move = x.fullmove;
 			g.push(`<line x1="${X(i)}" y1="${B}" x2="${X(i)}" y2="${B + 2}" class="deep_grid"></line>`);
-			g.push(`<text x="${X(i)}" y="${B + 9}" class="deep_axis" text-anchor="middle">${x.fullmove}</text>`);
+			g.push(`<text x="${X(i)}" y="${B + 8}" class="deep_axis" text-anchor="middle">${x.fullmove}</text>`);
 		});
 		g.push(`<polyline points="${sf_line}" class="deep_sf"></polyline>`, `<polyline points="${q_line}" class="deep_q"></polyline>`);
-		for (let list of [rep.lists.improve, rep.lists.opp_errors]) {
+		let mark_cls = new Map([[rep.lists.my_errors, "deep_mark_err"], [rep.lists.improve, "deep_mark_me"], [rep.lists.opp_errors, "deep_mark_opp"]]);
+		for (let list of [rep.lists.improve, rep.lists.opp_errors, rep.lists.my_errors]) {
 			for (let j of list) {
 				let i = rep.curve.findIndex(x => x.label === j.label);
 				if (i >= 0 && j.main && typeof rep.curve[i].q === "number") {
-					g.push(`<circle cx="${X(i)}" cy="${Yq(rep.curve[i].q)}" r="2.6" class="${list === rep.lists.improve ? "deep_mark_me" : "deep_mark_opp"}"></circle>`);
+					g.push(`<circle cx="${X(i)}" cy="${Yq(rep.curve[i].q)}" r="${list === rep.lists.my_errors ? 3 : 2.6}" class="${mark_cls.get(list)}"></circle>`);
 				}
 			}
 		}
+		// The difficulty strip: one cell per move, in your row or the opponent's, coloured by how
+		// likely a player of that rating finds a good move (green easy, amber, red hard); a white
+		// frame marks a move that lost value.
+		let SY = {me: 114, opp: 122};
+		g.push(`<text x="${L - 3}" y="${SY.me + 4.5}" class="deep_axis" text-anchor="end">you</text>`);
+		g.push(`<text x="${L - 3}" y="${SY.opp + 4.5}" class="deep_axis" text-anchor="end">opp.</text>`);
+		let cw = w / Math.max(1, n);
+		rep.curve.forEach((x, i) => {
+			if (typeof x.good_chance !== "number") return;
+			let cls = x.good_chance >= 0.6 ? "deep_easy" : x.good_chance >= 0.4 ? "deep_medium" : "deep_hard";
+			let tip = `${x.label}: ${x.mover === "me" ? "you" : "the opponent"} had ${x.good_n} good move${x.good_n === 1 ? "" : "s"} of ${x.legal}, found ${DeepPct(x.good_chance)} of the time` +
+				(x.ok ? "" : " · this move lost value");
+			let cx = L + (i / Math.max(1, n - 1)) * w - cw / 2;
+			g.push(`<rect x="${Math.max(L, cx).toFixed(1)}" y="${SY[x.mover]}" width="${Math.max(0.6, cw - 0.4).toFixed(1)}" height="6" class="${cls}${x.ok ? "" : " deep_lost"}" data-hce="deep_goto_pos" data-node="${x.node}" data-tip="${DeepEscape(tip)}"></rect>`);
+		});
+
 		// Hover and click areas, one per move.
 		let half = w / Math.max(1, n - 1) / 2;
 		rep.curve.forEach((x, i) => {
@@ -2343,9 +2545,9 @@ let deep_view_props = {
 			let x0 = Math.max(L, parseFloat(X(i)) - half);
 			g.push(`<rect x="${x0.toFixed(1)}" y="${T}" width="${(Math.min(R, parseFloat(X(i)) + half) - x0).toFixed(1)}" height="${h}" class="deep_hover" data-hce="deep_goto_pos" data-node="${x.node}" data-tip="${DeepEscape(tip)}"></rect>`);
 		});
-		return `<div class="deep_curve"><svg viewBox="0 0 340 112" class="deep_curve_svg">${g.join("")}</svg>` +
+		return `<div class="deep_curve"><svg viewBox="0 0 340 132" class="deep_curve_svg">${g.join("")}</svg>` +
 			`<div id="deep_readout" class="deep_readout">Hover the graph to see each move's numbers.</div>` +
-			`<div class="hce_caption"><span class="deep_key_q">━</span> your practical chances against this opponent · <span class="deep_key_sf">━</span> Stockfish's evaluation, as a winning chance · dots: your missed chances (amber), opponent's mistakes (green). Hover a move for its numbers; click to go there. Where the lines part, the position was harder for one side than the evaluation says.</div></div>`;
+			`<div class="hce_caption"><span class="deep_key_q">━</span> your practical chances against this opponent · <span class="deep_key_sf">━</span> Stockfish's evaluation, as a winning chance · dots: your mistakes (red), your missed chances (amber), opponent's mistakes (green). Strip below: how hard each move was (green easy, amber, red hard; framed = lost value). Hover a move for its numbers; click to go there. Where the lines part, the position was harder for one side than the evaluation says.</div></div>`;
 	},
 
 	goto_node: function(id, exact = false) {		// exact: the position itself, else the one before the move
@@ -2425,11 +2627,18 @@ let deep_view_props = {
 		else if (action === "deep_goto_pos") this.goto_node(parseInt(target.dataset.node, 10), true);
 		else if (action === "deep_item") {
 			let id = target.dataset.id;
+			this.current_item = id;
 			if (this.open_details.has(id)) this.open_details.delete(id);
 			else this.open_details.add(id);
 			this.goto_node(parseInt(target.dataset.node, 10), target.dataset.pos === "1");
 			this.draw(true);
 		}
+		else if (action === "deep_collapse") {
+			let sec = target.dataset.sec;
+			if (this.collapsed.has(sec)) this.collapsed.delete(sec); else this.collapsed.add(sec);
+			this.draw(true);
+		}
+		else if (action === "deep_treemap") { this.show_tree_map = !this.show_tree_map; this.draw(true); }
 		else if (action === "deep_open") {
 			let f = (this.recent_list || [])[parseInt(target.dataset.index, 10)];
 			if (f) this.open_project(f.full);
@@ -2468,7 +2677,7 @@ let deep_view_props = {
 			panel.addEventListener("mouseover", (event) => {
 				let t = event.target;
 				if (!t || !t.dataset || !t.dataset.tip) return;
-				let out = document.getElementById("deep_readout");
+				let out = document.getElementById(t.closest && t.closest(".deep_treemap") ? "deep_readout_tm" : "deep_readout");
 				if (out) out.textContent = t.dataset.tip;
 			});
 			this.hover_bound = true;
