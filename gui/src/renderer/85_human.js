@@ -1041,6 +1041,7 @@ let human_view_props = {
 
 	panel_click: function(event) {
 		let target = event.target;
+		if (target && target.closest && !(target.dataset && target.dataset.hce)) target = target.closest("[data-hce]") || target;
 		let action = target.dataset ? target.dataset.hce : null;
 		if (action && action.startsWith("deep_") && typeof deep_view !== "undefined" && deep_view) {
 			deep_view.click(target);

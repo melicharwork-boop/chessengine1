@@ -1,7 +1,7 @@
 {
 	"name": "HumanChessGUI",
 	"productName": "Human Chess GUI",
-	"version": "0.4.0",
+	"version": "0.5.0",
 	"author": "Rooklift (Nibbler); human-centred changes for chessengine1",
 	"description": "Human-centred chess analysis GUI, a fork of Nibbler",
 	"license": "GPL-3.0",

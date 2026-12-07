@@ -372,6 +372,7 @@ const DeepCore = {
 			created: new Date().toISOString(),
 			updated: new Date().toISOString(),
 			source_pgn: make_pgn_string(root),
+			tags: Object.assign({}, root.tags || {}),	// All PGN tags (the PGN writer keeps only 7; Elo is needed).
 			game_id: DeepMainLine(root),
 			added: [],							// Lines the engine added: move lists from the root.
 			settings: Object.assign({}, settings),
@@ -403,8 +404,24 @@ const DeepCore = {
 	// The game tree with the engine's added lines, as Nibbler nodes.
 	build_tree: function(project) {
 		let root = LoadPGNRecord(PreParsePGN(Buffer.from(project.source_pgn)));
+		this.restore_tags(root, project);
 		this.add_lines(root, project);
 		return root;
+	},
+
+	// Puts back the tags the PGN writer drops (WhiteElo, BlackElo, ...). Files made
+	// before the tags were saved get the opponent's Elo back from the run's settings.
+	restore_tags: function(root, project) {
+		if (!root.tags) root.tags = Object.create(null);
+		for (let [k, v] of Object.entries(project.tags || {})) {
+			if (!root.tags[k]) root.tags[k] = v;
+		}
+		let st = project.settings || {};
+		let m = /FIDE (\d+)/.exec(st.opp_rating_note || "");
+		if (m && !project.tags) {
+			let key = st.side === "Black" ? "WhiteElo" : "BlackElo";
+			if (!root.tags[key]) root.tags[key] = m[1];
+		}
 	},
 
 	add_lines: function(root, project) {
@@ -615,19 +632,38 @@ const DeepCore = {
 				run.done++;
 			}
 
-			// 4. The hot spots again for the other opponent ratings.
+			// 4. The hot spots again for the other opponent ratings (for a prep
+			// file also every position of the file, for the per-line comparison).
+			let compare_set = hot;
+			if (r.compare.length && this.looks_like_prep(ctx.root)) {
+				let seen = new Set(hot.map(x => x.key));
+				compare_set = hot.concat(positions.filter(x => !seen.has(x.key)));
+			}
 			for (let rating of r.compare) {
 				if (run.stopped) break;
 				let other = this.layer_key(r, rating);
 				eng.setoption("OpponentModelRating", rating);
 				eng.setoption("SoundnessDepth", r.sf_fast);
+				eng.setoption("SoundnessTimeMs", Math.max(5000, r.sf_fast * 1500));
 				await eng.ready();
-				let list = hot.filter(x => { let e = this.entry(project, x.key, other); return !e || e.n < r.fast_nodes; });
+				let cur_sfd = r.sf_fast;
+				// The same number of nodes as the main layer, so differences come from the rating, not from search depth.
+				let nodes_for = x => { let e = this.entry(project, x.key, layer); return e ? e.n : r.fast_nodes; };
+				let list = compare_set.filter(x => { let e = this.entry(project, x.key, other); return !e || e.n < nodes_for(x); });
 				for (let i = 0; i < list.length; i++) {
 					if (out_of_time()) break;
 					progress(`opponent ${rating}`, i, list.length, {key: list[i].key});
-					let res = await eng.analyse(this.position_command(list[i].node), r.fast_nodes, timeout(r.fast_nodes));
-					this.store(project, list[i].node, other, r.fast_nodes, r.sf_fast, res);
+					let n = nodes_for(list[i]);
+					let me = this.entry(project, list[i].key, layer);
+					let sfd = me && me.sfd ? me.sfd : r.sf_fast;
+					if (sfd !== cur_sfd) {
+						eng.setoption("SoundnessDepth", sfd);
+						eng.setoption("SoundnessTimeMs", Math.max(5000, sfd * 1500));
+						await eng.ready();
+						cur_sfd = sfd;
+					}
+					let res = await eng.analyse(this.position_command(list[i].node), n, timeout(n));
+					this.store(project, list[i].node, other, n, sfd, res);
 					run.done++;
 				}
 			}
@@ -796,6 +832,17 @@ const DeepCore = {
 			for (let item of list) {
 				add(item.node.parent);
 				if (item.node.parent) add(item.node.parent.parent);
+			}
+		}
+		if (this.looks_like_prep(root)) {
+			let prep = this.prep_summary(project, root, r, layer);
+			for (let x of prep.wrong.concat(prep.traps)) {
+				add(x.node);
+				add(x.node.parent);
+			}
+			for (let x of prep.gaps) {
+				add(x.node);
+				if (x.child) add(x.child);
 			}
 		}
 		return Array.from(nodes.entries()).map(([key, node]) => ({key, node}));
@@ -1010,6 +1057,275 @@ const DeepCore = {
 	},
 
 	// --------------------------------------------------------------------------------------------
+	// Prep files (step 3): several games merged into one tree, and the prep summary.
+
+	// Merges PGN records (PreParsePGN objects) into one tree: shared moves once,
+	// differences as variations. Games from another start position are skipped.
+	merge_games: function(records, source) {
+		let root = null, merged = 0, skipped = 0;
+		let graft = (src, dst) => {
+			for (let c of src.children) {
+				if (dst.board.illegal(c.move)) continue;
+				graft(c, dst.make_move(c.move));
+			}
+		};
+		for (let rec of records) {
+			let r2;
+			try {
+				r2 = LoadPGNRecord(rec);
+			} catch (err) {
+				skipped++;
+				continue;
+			}
+			if (!root) {
+				root = r2;
+			} else if (r2.board.fen(true) !== root.board.fen(true)) {
+				skipped++;
+				continue;
+			} else {
+				graft(r2, root);
+			}
+			merged++;
+		}
+		if (!root) throw new Error("No game in the file could be read.");
+		let name = String(source || "prep file").replace(/\.pgn$/i, "");
+		root.tags = Object.create(null);
+		root.tags.Event = SafeStringHTML(`Prep: ${name} (${merged} games)`);
+		root.tags.White = "Prep";
+		root.tags.Black = SafeStringHTML(name);
+		root.tags.Date = DateString(new Date());
+		root.tags.Result = "*";
+		return {root, merged, skipped};
+	},
+
+	file_children: function(node) {
+		return node.children.filter(c => !c.deep_added);
+	},
+
+	// A prep file: several games merged, or a game with at least 3 lines.
+	looks_like_prep: function(root) {
+		if (root.tags && /^Prep:/.test(UnsafeStringHTML(root.tags.Event || ""))) return true;
+		let leaves = 0;
+		let visit = (node) => {
+			let kids = this.file_children(node);
+			if (!kids.length) leaves++;
+			for (let c of kids) visit(c);
+		};
+		visit(root);
+		return leaves >= 3;
+	},
+
+	// One position's turn, from its entry alone: the chance of a good move, the
+	// best move, the likely mistake.
+	turn_stats: function(entry, r) {
+		let good_q = r.good_points / 50;
+		let list = Object.entries(entry.moves).map(([m, d]) => ({m, d, q: DeepQ(d)}));
+		if (entry.turn === "me") {
+			let qs = list.filter(x => typeof x.q === "number");
+			if (!qs.length) return null;
+			let q_max = Math.max(...qs.map(x => x.q));
+			let good = qs.filter(x => q_max - x.q <= good_q);
+			let good_set = new Set(good.map(x => x.m));
+			let best = entry.pick && entry.moves[entry.pick.m] ? entry.pick.m : good.reduce((a, b) => (b.q > a.q ? b : a)).m;
+			let mine = list.filter(x => typeof x.d.own === "number").sort((a, b) => b.d.own - a.d.own);
+			let bad = mine.find(x => !good_set.has(x.m));
+			return {turn: "me", best, q: q_max, good_chance: good.reduce((a, x) => a + (x.d.own || 0), 0),
+				likely: mine.length ? mine[0].m : null, likely_good: mine.length ? good_set.has(mine[0].m) : true,
+				wrong: bad ? bad.m : null, wrong_p: bad ? bad.d.own : 0,
+				wrong_loss: bad && typeof bad.q === "number" ? (q_max - bad.q) * 50 : null};
+		}
+		let rated = list.filter(x => typeof x.d.loss === "number");
+		if (!rated.length) return null;
+		let good = rated.filter(x => x.d.loss <= good_q);
+		let good_chance = good.reduce((a, x) => a + (x.d.p || 0), 0);
+		let bad = rated.filter(x => x.d.loss > good_q && typeof x.d.p === "number").sort((a, b) => b.d.p - a.d.p)[0];
+		let best = rated.reduce((a, b) => (b.d.loss < a.d.loss ? b : a));
+		let err = entry.pick && typeof entry.pick.err === "number" ? entry.pick.err : 1 - good_chance;
+		return {turn: "opp", best: best.m, good_chance, err,
+			wrong: bad ? bad.m : null, wrong_p: bad ? bad.d.p : 0, wrong_loss: bad ? bad.d.loss * 50 : null};
+	},
+
+	// The prep summary (workflow C). Reach is counted as in the game review:
+	// the file's moves are given, the engine's added lines by their chance.
+	prep_summary: function(project, root, r, layer) {
+		layer = layer || this.layer_key(r, r.opp_rating_used);
+		let values = this.backup(project, root, r, layer);
+		let in_prep = (board) => r.prep_moves > 0 && board.fullmove <= r.prep_moves;
+		let stat = (node) => {
+			let e = this.entry(project, DeepKey(node.board), layer);
+			return e ? this.turn_stats(e, r) : null;
+		};
+		let wrong = [], traps = [], gaps = [], lines = [];
+
+		let visit = (node, reach) => {
+			let entry = this.entry(project, DeepKey(node.board), layer);
+			let st = entry && node.terminal_reason() === "" ? this.turn_stats(entry, r) : null;
+			let kids = this.file_children(node);
+			if (st && reach * 100 >= r.stop_below) {
+				if (st.turn === "me") {
+					// Inside your prep, a position your file answers is prepared: not a risk.
+					let covered = !node.deep_added && kids.length > 0 && in_prep(node.board);
+					if (!covered && st.wrong) wrong.push({node, reach, st, score: reach * (1 - st.good_chance)});
+				} else {
+					if (st.wrong) traps.push({node, reach, st, score: reach * st.err});
+					if (!node.deep_added && in_prep(node.board)) {
+						for (let [m, d] of Object.entries(entry.moves)) {
+							if (typeof d.p !== "number" || d.p * 100 < r.reply_min) continue;
+							if (kids.some(c => c.move === m)) continue;
+							let child = node.children.find(c => c.move === m) || null;
+							let cs = child ? stat(child) : null;
+							let ease = cs ? cs.good_chance : (typeof d.ease === "number" ? d.ease : null);
+							if (ease === null) continue;
+							gaps.push({node, child, move: m, p: d.p, reach, ease, cs,
+								best: cs ? cs.best : (typeof d.ans === "string" ? node.board.move(m).c960_castling_converter(d.ans) : null),
+								score: reach * d.p * (1 - ease)});
+						}
+					}
+				}
+			}
+			for (let c of node.children) visit(c, reach * this.step_chance(node, c, entry));
+		};
+		visit(root, 1);
+
+		// Lines: every end of the file, with the likely continuation after it.
+		let leaves = [];
+		let walk = (node, path) => {
+			let kids = this.file_children(node);
+			if (!kids.length && node !== root) leaves.push(path);
+			for (let c of kids) walk(c, path.concat([c]));
+		};
+		walk(root, []);
+		for (let path of leaves) {
+			let leaf = path[path.length - 1];
+			let more = this.likely_line(leaf, project, layer, 8);
+			let me_ok = 1, opp_ok = 1, must = 0, me_turns = 0, opp_turns = 0, missing = 0;
+			for (let n of path.concat(more)) {
+				let e = this.entry(project, DeepKey(n.parent.board), layer);
+				let st = e ? this.turn_stats(e, r) : null;
+				if (!st) { missing++; continue; }
+				if (st.turn === "opp") {
+					opp_turns++;
+					opp_ok *= st.good_chance;
+				} else {
+					me_turns++;
+					if (in_prep(n.parent.board) && !n.deep_added) {
+						if (!st.likely_good) must++;
+					} else {
+						me_ok *= st.good_chance;
+					}
+				}
+			}
+			// The name: from where the line leaves its neighbours.
+			let start = path.length - 1;
+			while (start > 0 && this.file_children(path[start - 1].parent).length < 2) start--;
+			let shown = path.slice(start, start + 4);
+			let name = this.line_text(shown) + (path.length > start + 4 ? ` ... ${DeepMoveLabel(leaf.parent.board, DeepSan(leaf.parent.board, leaf.move))}` : "");
+			// Who chooses this line where it splits off, and how often the opponent goes there.
+			let split = path[start];
+			let se = this.entry(project, DeepKey(split.parent.board), layer);
+			let split_p = se && se.turn === "opp" && se.moves[split.move] && typeof se.moves[split.move].p === "number" ? se.moves[split.move].p : null;
+			let v = values.get(leaf);
+			lines.push({node: leaf, path, more, name, split, split_turn: se ? se.turn : null, split_p, me_ok, opp_ok, must,
+				me_turns, opp_turns, missing, value: v ? v.v : null, key: path.map(n => n.move).join(" ")});
+		}
+
+		let top = r.top_n;
+		wrong.sort((a, b) => b.score - a.score);
+		traps.sort((a, b) => b.score - a.score);
+		gaps.sort((a, b) => b.score - a.score);
+		for (let x of wrong) x.text = this.text_prep_wrong(x, r);
+		for (let x of traps) x.text = this.text_prep_trap(x, r);
+		for (let x of gaps) x.text = this.text_prep_gap(x, r);
+		return {layer, wrong: wrong.slice(0, top), traps: traps.slice(0, top), gaps: gaps.slice(0, top), lines,
+			all_traps: traps, settings: r};
+	},
+
+	// The prep summary with the extra opponent ratings side by side.
+	prep_report: function(project, root, r) {
+		let main = this.prep_summary(project, root, r);
+		main.compare = [];
+		for (let rating of r.compare || []) {
+			let other = this.prep_summary(project, root, r, this.layer_key(r, rating));
+			main.compare.push(rating);
+			let traps = new Map(other.all_traps.map(x => [x.node, x]));
+			for (let x of main.traps) {
+				x.compare = x.compare || [];
+				let o = traps.get(x.node);
+				x.compare.push({rating, err: o ? o.st.err : null});
+			}
+			let lines = new Map(other.lines.map(x => [x.key, x]));
+			for (let x of main.lines) {
+				x.compare = x.compare || [];
+				let o = lines.get(x.key);
+				x.compare.push({rating, opp_ok: o && o.opp_turns ? o.opp_ok : null, split_p: o ? o.split_p : null});
+			}
+		}
+		for (let x of main.traps) x.compare_text = this.text_compare_trap(x, r);
+		let rep = this.report(project, root, r, main.layer);
+		main.must_know = rep.lists.must_know;
+		main.added = rep.added;
+		main.missing = rep.missing;
+		return main;
+	},
+
+	position_label: function(node) {			// "after 12.Bg5", or "at the start"
+		if (!node.parent) return "At the start";
+		return "After " + DeepMoveLabel(node.parent.board, DeepSan(node.parent.board, node.move));
+	},
+
+	// Where a position sits: on the file, at its end, or on a likely line (with its reach).
+	position_where: function(node, reach) {
+		if (node.deep_added) return ` (likely line, reached in ${DeepPct(reach)} of games from where it leaves your file)`;
+		if (!this.file_children(node).length) return " (your file ends here)";
+		return " (in your file)";
+	},
+
+	text_prep_wrong: function(x, r) {
+		let b = x.node.board, st = x.st;
+		let s = `${this.position_label(x.node)}${this.position_where(x.node, x.reach)}: ` +
+			`you find a good move ${DeepPct(st.good_chance)} of the time.`;
+		if (st.wrong) s += ` Likely mistake: ${DeepSan(b, st.wrong)} (${DeepPct(st.wrong_p)})` +
+			(typeof st.wrong_loss === "number" ? `, losing ${Math.round(st.wrong_loss)} points` : "") + ".";
+		if (st.best) s += ` Best: ${DeepSan(b, st.best)}.`;
+		return s;
+	},
+
+	text_prep_trap: function(x, r) {
+		let b = x.node.board, st = x.st;
+		let s = `${this.position_label(x.node)}${this.position_where(x.node, x.reach)}: ` +
+			`the opponent goes wrong ${DeepPct(st.err)} of the time.`;
+		if (st.wrong) s += ` Most likely ${DeepSan(b, st.wrong)} (${DeepPct(st.wrong_p)})` +
+			(typeof st.wrong_loss === "number" ? `, losing ${Math.round(st.wrong_loss)} points` : "") + ".";
+		if (st.best) s += ` The right reply: ${DeepSan(b, st.best)}.`;
+		return s;
+	},
+
+	text_prep_gap: function(x, r) {
+		let b = x.node.board;
+		let s = `${this.position_label(x.node)}, the opponent plays ${DeepMoveLabel(b, DeepSan(b, x.move))} in ${DeepPct(x.p)} of games ` +
+			`and your file has no answer. You find a good move ${DeepPct(x.ease)} of the time`;
+		if (x.best) {
+			let after = x.child ? x.child.board : x.node.board.move(x.move);
+			s += `; best is ${DeepSan(after, x.best)}`;
+		}
+		return s + ".";
+	},
+
+	text_compare_trap: function(x, r) {
+		let known = (x.compare || []).filter(c => typeof c.err === "number");
+		if (!known.length) return "";
+		let parts = [`${Math.round(r.opp_rating_used)}: ${DeepPct(x.st.err)}`].concat(known.map(c => `${c.rating}: ${DeepPct(c.err)}`));
+		let s = `Goes wrong at ${parts.join(" · ")}.`;
+		if (known.length) {
+			let lo = known.reduce((a, b) => (b.err < a.err ? b : a));
+			if ((x.st.err - lo.err) * 100 >= r.trap_points) s += ` The trap works at ${Math.round(r.opp_rating_used)} but much less at ${lo.rating}.`;
+			let hi = known.reduce((a, b) => (b.err > a.err ? b : a));
+			if ((hi.err - x.st.err) * 100 >= r.trap_points) s += ` It works better at ${hi.rating}.`;
+		}
+		return s;
+	},
+
+	// --------------------------------------------------------------------------------------------
 	// Sentences from the numbers
 
 	likely_line: function(node, project, layer, plies) {		// Following the likeliest explored child.
@@ -1130,7 +1446,7 @@ const DeepCore = {
 	// --------------------------------------------------------------------------------------------
 	// Annotated PGN
 
-	export_pgn: function(project, root, r, layer) {
+	export_pgn: function(project, root, r, layer, kind = "game") {
 
 		let rep = this.report(project, root, r, layer);
 		let notes = new Map();				// node -> {nag, comments[], variations[[moves]]}
@@ -1166,6 +1482,22 @@ const DeepCore = {
 			note(j.node).comments.push(j.hard_text);
 		}
 
+		// The prep summary: its positions get their comments in place, the lines go in the header.
+		let summary = [];
+		if (kind === "prep") {
+			let prep = this.prep_report(project, root, r);
+			let at = (node, text) => {
+				if (node.parent) note(node).comments.push(text);
+				else summary.push(text);
+			};
+			for (let x of prep.wrong) at(x.node, "Prep risk: " + x.text);
+			for (let x of prep.traps) at(x.node, "Prep trap: " + x.text + (x.compare_text ? " " + x.compare_text : ""));
+			for (let x of prep.gaps) at(x.node, "Prep gap: " + x.text);
+			let lines = prep.lines.map((l, i) => `${i + 1}) ${l.name}: must-know ${l.must}, you ${l.me_turns ? DeepPct(l.me_ok) : "-"}, ` +
+				`opponent ${l.opp_turns ? DeepPct(l.opp_ok) : "-"} without a mistake, chances ${typeof l.value === "number" ? Math.round(DeepPoints(l.value)) + "%" : "?"}.`);
+			summary.unshift(`Prep summary. Lines: ${lines.join(" ")}`);
+		}
+
 		let t = root.tags || {};
 		let tags = [];
 		for (let k of ["Event", "Site", "Date", "Round", "White", "Black", "Result", "WhiteElo", "BlackElo", "ECO"]) {
@@ -1178,6 +1510,7 @@ const DeepCore = {
 		}
 		let header = `I play ${r.side}; opponent model ${Math.round(r.opp_rating_used)} (${r.opp_rating_note}), me ${Math.round(r.my_rating)}; prep to move ${r.prep_moves}; style ${r.style}. Practical chances are expected results in % against that opponent.`;
 		let tokens = [`{${this.pgn_comment(header)}}`];
+		for (let x of summary) tokens.push(`{${this.pgn_comment(x)}}`);
 		this.movetext(root, notes, tokens);
 		tokens.push(t.Result || "*");
 		return tags.join("\n") + "\n\n" + this.wrap(tokens) + "\n";
@@ -1347,6 +1680,15 @@ let deep_view_props = {
 		html.push(`<div class="hce_header"><span class="hce_title">Deep analysis</span><span><span class="hce_button" data-hce="deep_close">Close</span></span></div>`);
 		html.push(`<div class="hce_caption">Analyses every position of this game, from the end of each line back to the start, and saves the result so you can reopen it later. Live analysis pauses meanwhile.</div>`);
 		html.push(`<div class="deep_game"><b>${DeepEscape(UnsafeStringHTML(t.White || "White"))} – ${DeepEscape(UnsafeStringHTML(t.Black || "Black"))}</b> ${DeepEscape(UnsafeStringHTML(t.Date || ""))} · ${DeepCore.collect(root).length} positions</div>`);
+		// A PGN with several games: offer to analyse them together as a prep file.
+		let games = hub.pgndata ? hub.pgndata.count() : 0;
+		let is_prep = DeepCore.looks_like_prep(root);
+		if (this.merge_note) html.push(`<div class="hce_note">${DeepEscape(this.merge_note)}</div>`);
+		if (games > 1 && !/^Prep:/.test(UnsafeStringHTML(t.Event || ""))) {
+			html.push(`<div class="deep_resolved">The loaded file has ${games} games. To analyse them together as one prep file, ` +
+				`<span class="hce_button" data-hce="deep_merge">Merge all ${games} games</span></div>`);
+		}
+		html.push(`<div class="hce_caption">The report will be the ${is_prep ? "<b>prep summary</b> (this looks like a prep file: several lines)" : "<b>game review</b>"}; you can switch to the other one afterwards.</div>`);
 		html.push(`<div class="deep_recipes"><span class="hce_dim">I want to:</span>`);
 		for (let rc of DEEP_RECIPES) {
 			html.push(`<span class="hce_button deep_recipe" data-hce="deep_recipe" data-recipe="${rc.id}" title="${DeepEscape(rc.text)}">${DeepEscape(rc.label)}</span>`);
@@ -1433,6 +1775,7 @@ let deep_view_props = {
 		if (!project) project = DeepCore.new_project(root, r);
 		DeepCore.add_lines(root, project);			// The engine's earlier lines, if the board does not have them.
 		project.source_pgn = DeepCore.file_pgn(root);	// Your own moves and variations, as they are now.
+		project.tags = Object.assign({}, root.tags || {});
 		project.game_id = game;
 		let from = mode === "here" ? hub.tree.node : null;
 		this.project = project;
@@ -1529,19 +1872,96 @@ let deep_view_props = {
 		return this.report_cache;
 	},
 
+	// Which report to show: the one you chose, else the prep summary for a prep file.
+	kind: function() {
+		if (this.report_kind) return this.report_kind;
+		return DeepCore.looks_like_prep(hub.tree.root) ? "prep" : "game";
+	},
+
+	prep_report: function() {
+		let rep = this.report();
+		if (!rep) return null;
+		if (!rep.prep) rep.prep = DeepCore.prep_report(this.project, hub.tree.root, rep.settings);
+		return rep.prep;
+	},
+
+	prep_html: function() {
+		let prep = this.prep_report();
+		let r = prep.settings;
+		let html = [];
+		let rating = Math.round(r.opp_rating_used);
+		html.push(`<div class="hce_status">You play <b>${DeepEscape(r.side)}</b> · opponent model ${rating} · you ${Math.round(r.my_rating)} · prep to move ${r.prep_moves} · style ${DeepEscape(r.style)}`);
+		if (prep.missing) html.push(` · <span class="hce_warn">${prep.missing} moves not analysed yet</span>`);
+		html.push(`</div>`);
+		if (prep.added) html.push(`<div class="deep_resolved">${prep.added} lines added by deepening (the opponent's likely deviations and your answers).</div>`);
+
+		// 1. The lines.
+		html.push(`<div class="deep_section"><div class="deep_section_title">Your lines <span class="hce_dim">(${prep.lines.length})</span></div>`);
+		html.push(HceCaption(`Each end of your file is one line, named from where it splits off. Must-know: your moves inside your prep that a ${Math.round(r.my_rating)} player would likely miss. You / Opponent: the chance to get through the line and its likely continuation without a mistake (for you only after your prep). Chances: your practical chances at the end of the line, backed up from the deepened lines.`));
+		let cmp = prep.compare || [];
+		html.push(`<table class="deep_lines"><tr><th>Line</th><th>Split</th><th>Must-know</th><th>You</th><th>Opponent</th>`);
+		for (let c of cmp) html.push(`<th>Opp. ${c}</th>`);
+		html.push(`<th>Chances</th></tr>`);
+		for (let l of prep.lines) {
+			let split = l.split_turn === "opp" ? `opp. ${DeepPct(l.split_p)}` : l.split_turn === "me" ? "your choice" : "";
+			let you = l.me_turns ? DeepPct(l.me_ok) : "–";
+			html.push(`<tr class="deep_item" data-hce="deep_goto_pos" data-node="${l.node.id}">`);
+			html.push(`<td data-hce="deep_goto_pos" data-node="${l.node.id}">${DeepEscape(l.name)}</td><td>${split}</td><td>${l.must}</td><td>${you}</td><td>${l.opp_turns ? DeepPct(l.opp_ok) : "–"}</td>`);
+			for (let c of l.compare || []) html.push(`<td>${typeof c.opp_ok === "number" ? DeepPct(c.opp_ok) : "?"}</td>`);
+			html.push(`<td>${typeof l.value === "number" ? Math.round(DeepPoints(l.value)) + "%" : "?"}</td></tr>`);
+		}
+		html.push(`</table></div>`);
+
+		let section = (title, caption, list, extra) => {
+			html.push(`<div class="deep_section"><div class="deep_section_title">${title} <span class="hce_dim">(${list.length})</span></div>`);
+			html.push(HceCaption(caption));
+			if (!list.length) html.push(`<div class="hce_dim">None.</div>`);
+			for (let x of list) {
+				html.push(`<div class="deep_item" data-hce="deep_goto_pos" data-node="${x.node.id}">`);
+				html.push(`<span class="deep_text" data-hce="deep_goto_pos" data-node="${x.node.id}">${DeepEscape(x.text || "")}</span>`);
+				if (extra) html.push(extra(x));
+				html.push(`</div>`);
+			}
+			html.push(`</div>`);
+		};
+		section("Where you are likeliest to go wrong", `Your turns that your file does not answer inside your prep (where it ends, after your prep, or after the opponent deviates), ranked by how likely the position is times your chance of a mistake.`, prep.wrong);
+		section("Traps for the opponent", `The opponent's turns on your lines, ranked by how likely the position is times the opponent's chance of a mistake (losing more than ${r.good_points} points).`, prep.traps,
+			x => x.compare_text ? `<div class="deep_compare">${DeepEscape(x.compare_text)}</div>` : "");
+		section("Gaps to fill", `Opponent moves over ${r.reply_min}% inside your prep that your file does not cover, ranked by how often they come times how hard your answer is.`, prep.gaps);
+
+		// What to prep: the must-know list, as in the game review.
+		html.push(`<div class="deep_section"><div class="deep_section_title">What to prep <span class="hce_dim">(${prep.must_know.length})</span></div>`);
+		html.push(HceCaption(`Positions where your likely move at your rating is worse than Stockfish's best by more than ${r.flag_cp} cp: the moves to memorise.`));
+		if (!prep.must_know.length) html.push(`<div class="hce_dim">None.</div>`);
+		for (let j of prep.must_know) {
+			html.push(`<div class="deep_item" data-hce="deep_goto" data-node="${j.node.id}"><span class="deep_move" data-hce="deep_goto" data-node="${j.node.id}">${DeepEscape(j.label)}</span> `);
+			html.push(`<span class="deep_text" data-hce="deep_goto" data-node="${j.node.id}">${DeepEscape(j.must_text || "")}</span></div>`);
+		}
+		html.push(`</div>`);
+		html.push(`<div class="hce_dim">New ideas for your file (moves that are harder to answer) come with the next step, prep improvement. Click a line or a position to go there on the board.</div>`);
+		return html.join("");
+	},
+
 	report_html: function() {
 		let rep = this.report();
 		let html = [];
-		html.push(`<div class="hce_header"><span class="hce_title">Game review</span><span>`);
+		let kind = rep ? this.kind() : "game";
+		html.push(`<div class="hce_header"><span class="hce_title">${kind === "prep" ? "Prep summary" : "Game review"}</span><span>`);
 		html.push(`<span class="hce_button" data-hce="deep_export">Export annotated PGN</span>`);
 		html.push(`<span class="hce_button" data-hce="deep_again">Run again / settings</span>`);
 		html.push(`<span class="hce_button" data-hce="deep_close">Close</span></span></div>`);
-		html.push(`<div class="deep_actions">Deepen: `);
+		html.push(`<div class="deep_actions">`);
+		if (rep) html.push(`<span class="hce_button" data-hce="deep_kind" title="Switch between the summary of your prep file and the move-by-move review.">${kind === "prep" ? "Show game review" : "Show prep summary"}</span> `);
+		html.push(`Deepen: `);
 		html.push(`<span class="hce_button" data-hce="deep_here" title="Deepen the likely lines below the position on the board, with the dialog's settings.">Go deeper from this position</span>`);
 		html.push(`<span class="hce_button" data-hce="deep_level" title="Add one more half-move under every position of the tree: the likely replies, or your best answer.">Whole tree one level</span></div>`);
 		if (this.message) html.push(`<div class="hce_note">${DeepEscape(this.message)}</div>`);
 		if (!rep) {
 			html.push(`<div class="hce_empty">No analysis loaded.</div>`);
+			return html.join("");
+		}
+		if (kind === "prep") {
+			html.push(this.prep_html());
 			return html.join("");
 		}
 		let r = rep.settings;
@@ -1614,14 +2034,14 @@ let deep_view_props = {
 			`<div class="hce_caption"><span class="deep_key_q">━</span> your practical chances against this opponent · <span class="deep_key_sf">━</span> Stockfish's evaluation, as a winning chance · dots: your missed chances (amber), opponent's mistakes (green). Where the lines part, the position was harder for one side than the evaluation says.</div></div>`;
 	},
 
-	goto_node: function(id) {
+	goto_node: function(id, exact = false) {		// exact: the position itself, else the one before the move
 		let target = null;
 		let find = (node) => {
 			if (node.id === id) { target = node; return; }
 			for (let c of node.children) { if (!target) find(c); }
 		};
 		find(hub.tree.root);
-		if (target && hub.tree.set_node(target.parent || target)) {
+		if (target && hub.tree.set_node(exact ? target : (target.parent || target))) {
 			hub.position_changed(false, true);
 		}
 	},
@@ -1632,7 +2052,7 @@ let deep_view_props = {
 			return;
 		}
 		let r = this.settings || DeepCore.resolve_settings(this.project.settings || {}, hub.tree.root);
-		let text = DeepCore.export_pgn(this.project, hub.tree.root, r);
+		let text = DeepCore.export_pgn(this.project, hub.tree.root, r, undefined, this.kind());
 		let out = (this.project_path || path.join(this.folder(), DeepCore.default_filename(hub.tree.root))).replace(/\.hca$/i, "") + " (annotated).pgn";
 		try {
 			fs.mkdirSync(path.dirname(out), {recursive: true});
@@ -1688,6 +2108,9 @@ let deep_view_props = {
 		else if (action === "deep_export") this.export_pgn();
 		else if (action === "deep_again") this.open_dialog();
 		else if (action === "deep_goto") this.goto_node(parseInt(target.dataset.node, 10));
+		else if (action === "deep_goto_pos") this.goto_node(parseInt(target.dataset.node, 10), true);
+		else if (action === "deep_kind") { this.report_kind = this.kind() === "prep" ? "game" : "prep"; this.draw(true); }
+		else if (action === "deep_merge") hub.merge_pgn_games();
 		else if (action === "deep_here") this.start("here");
 		else if (action === "deep_level") this.start("level");
 	},

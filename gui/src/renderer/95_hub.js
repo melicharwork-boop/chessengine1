@@ -1709,6 +1709,34 @@ let hub_props = {
 		}
 	},
 
+	// All games of the loaded PGN file as one tree (a prep file): shared moves once,
+	// differences as variations. For the deep analysis prep summary.
+	merge_pgn_games: function() {
+		if (!this.pgndata || this.pgndata.count() < 2) {
+			alert("Load a PGN file with several games first.");
+			return false;
+		}
+		let records = [];
+		for (let n = 0; n < this.pgndata.count(); n++) records.push(this.pgndata.getrecord(n));
+		let result;
+		try {
+			result = DeepCore.merge_games(records, this.pgndata.source);
+		} catch (err) {
+			alert(err.message || err);
+			return false;
+		}
+		this.hide_fullbox();
+		this.tree.replace_tree(result.root);
+		this.position_changed(true, true);
+		let msg = `Merged ${result.merged} games into one tree.` + (result.skipped ? ` ${result.skipped} skipped (other start position or unreadable).` : "");
+		this.set_special_message(msg, "blue");
+		if (typeof deep_view !== "undefined" && deep_view && deep_view.is_open()) {
+			deep_view.merge_note = msg;
+			deep_view.draw(true);
+		}
+		return true;
+	},
+
 	load_pgn_object: function(o) {				// Returns true or false - whether this actually succeeded.
 
 		let root_node;
@@ -2132,6 +2160,11 @@ let hub_props = {
 		}
 
 		// PGN chooser...
+
+		if (EventPathString(event, "pgn_merge_all") !== null) {
+			this.merge_pgn_games();
+			return;
+		}
 
 		n = EventPathN(event, "pgn_chooser_");
 		if (typeof n === "number") {
@@ -2597,6 +2630,7 @@ let hub_props = {
 				`<span class="green">${SafeStringHTML(this.pgndata.source)}</span>`;
 
 		lines.push(prevnextfoo);
+		lines.push(`<div class="pgn_merge"><span id="pgn_merge_all">Merge all ${count} games into one tree (a prep file for deep analysis)</span></div>`);
 		lines.push("<ul>");
 		for (let n = this.pgn_choices_start; n < this.pgn_choices_start + interval; n++) {
 

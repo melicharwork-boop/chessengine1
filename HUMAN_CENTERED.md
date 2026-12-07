@@ -141,7 +141,7 @@ It is decided per position inside the search, from the root's game ply plus the 
 
 First check (CPU build, Maia-1 1900 main net, Maia-1 1500 opponent and player, PlayerEase 0.7, 3,000 nodes, after 1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6): with PrepMoves 0 the engine picked 4.O-O; with PrepMoves 10 it picked 4.d4, the sharper move, because inside the prep the ease penalty is off.
 
-## 8. Deep analysis in the GUI (step 1: game review, step 2: deepening)
+## 8. Deep analysis in the GUI (step 1: game review, step 2: deepening, step 3: prep summary)
 
 Design: [Deep analysis mode: design](https://claude.ai/artifact/GEJRmBoephpib6VNNucaSE). Code: `gui/src/renderer/86_deep.js`; test without a window: `gui/tests/deep_test.js`.
 
@@ -157,6 +157,18 @@ Design: [Deep analysis mode: design](https://claude.ai/artifact/GEJRmBoephpib6VN
 - New positions get the first-look nodes; the second look and the rating layers run over them too. Values are backed up from the deepest positions: at the opponent's turn weighted by Maia's move probabilities, at yours the best move (after your prep mixed with your likely moves by the style's ease weight).
 - The engine's moves are variations in the move list (saved in the .hca as `added`, not in your PGN); reopening restores them. The report adds "Likely lines (deepened)": where the game could have gone, the reach, practical chances after deepening vs the first look, and the likely continuation. Must-know moves and opponent mistakes inside added lines are listed too.
 - Report buttons: "Go deeper from this position" (deepens below the board position: the PGN's moves for at most the half-move limit, then the added lines further) and "Whole tree one level" (one more half-move under every position). Both reuse the same project file.
+
+### Step 3: prep summary
+
+- A PGN with several games (for example 10 games up to move 15): the game list has "Merge all N games into one tree", and the deep analysis dialog offers the same. Shared moves appear once, differences become variations; games from another start position are skipped. The tree is named "Prep: <file> (N games)".
+- The report opens as the **prep summary** when the tree looks like a prep file (merged games, or at least 3 lines); "Show game review" / "Show prep summary" switches. It lists:
+  - **Your lines**: every end of the file, named from where it splits off; who chooses the split (the opponent's Maia chance, or your choice); must-know moves inside your prep; the chance that you (after your prep) and the opponent get through the line and its likely continuation without a mistake; your practical chances at the end. One extra opponent column per compared rating.
+  - **Where you are likeliest to go wrong**: your turns that the file does not answer inside your prep (its ends, after your prep, after the opponent deviates), ranked by reach x mistake chance, with the likely mistake and the best move.
+  - **Traps for the opponent**: opponent turns ranked by reach x mistake chance, with the likely mistake, plus the mistake chance at each compared rating ("works at 1900 but much less at 1700").
+  - **Gaps to fill**: opponent moves over the reply threshold inside your prep that the file does not cover, ranked by how often they come x how hard your answer is.
+  - **What to prep**: the must-know list.
+- Rating comparisons now analyse each position with the same nodes and Stockfish depth as the main layer (so differences come from the rating), and for a prep file every position of the file.
+- Export writes the line summary in the PGN header comment and the risks, traps and gaps as comments in place.
 
 ## Building
 
