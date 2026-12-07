@@ -141,7 +141,7 @@ It is decided per position inside the search, from the root's game ply plus the 
 
 First check (CPU build, Maia-1 1900 main net, Maia-1 1500 opponent and player, PlayerEase 0.7, 3,000 nodes, after 1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6): with PrepMoves 0 the engine picked 4.O-O; with PrepMoves 10 it picked 4.d4, the sharper move, because inside the prep the ease penalty is off.
 
-## 8. Deep analysis in the GUI (step 1: game review)
+## 8. Deep analysis in the GUI (step 1: game review, step 2: deepening)
 
 Design: [Deep analysis mode: design](https://claude.ai/artifact/GEJRmBoephpib6VNNucaSE). Code: `gui/src/renderer/86_deep.js`; test without a window: `gui/tests/deep_test.js`.
 
@@ -150,6 +150,13 @@ Design: [Deep analysis mode: design](https://claude.ai/artifact/GEJRmBoephpib6VN
 - Results go to `Documents\Human Chess Analyses\<White> - <Black> <Date>.hca` (gzipped JSON): per position, one layer per side, ratings, style and prep depth. A new run reuses what is there and only adds what is missing or deeper. Analysis > Open saved deep analysis reopens it.
 - The report: practical-chance and Stockfish curves, counts of hard decisions and mistakes per side, and lists of your missed chances, traps you could have set, must-know moves (your likely move at your rating is worse than Stockfish's best), your hard decisions after your prep, the opponent's mistakes and the hard decisions it survived. Click an item to go to the position.
 - Analysis > Export deep analysis as annotated PGN writes the game with comments, symbols and the suggested lines, and copies it to the clipboard.
+
+### Step 2: deepening along likely lines
+
+- Setting "Deepen" (Along likely lines / Off). After the first look the engine grows the tree past the end of the game and of its variations, position by position, always the line most likely to happen first (drop-out expansion by reach probability). At the opponent's turn it adds the replies above "Add opponent replies above (%)" (default 10), at most "...this many per position" (4); at your turn your best answer, plus your likely slip when it is likely enough and loses more than a good move may. A line stops when it is less likely than "Stop a line when..." (3%), after "Add at most (half-moves per line)" (16) or when the time budget ends. Reach is counted from where the line leaves the PGN.
+- New positions get the first-look nodes; the second look and the rating layers run over them too. Values are backed up from the deepest positions: at the opponent's turn weighted by Maia's move probabilities, at yours the best move (after your prep mixed with your likely moves by the style's ease weight).
+- The engine's moves are variations in the move list (saved in the .hca as `added`, not in your PGN); reopening restores them. The report adds "Likely lines (deepened)": where the game could have gone, the reach, practical chances after deepening vs the first look, and the likely continuation. Must-know moves and opponent mistakes inside added lines are listed too.
+- Report buttons: "Go deeper from this position" (deepens below the board position: the PGN's moves for at most the half-move limit, then the added lines further) and "Whole tree one level" (one more half-move under every position). Both reuse the same project file.
 
 ## Building
 

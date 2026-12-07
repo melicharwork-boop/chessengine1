@@ -13,7 +13,8 @@ const load = require("./load_renderer");
 	const base = JSON.parse(process.env.LC0_OPTIONS || "{}");
 	const settings = R.DeepCore.resolve_settings({side, budget: "Quick", fast_nodes: nodes, deep_mult: 2,
 		sf_fast: sfd, sf_deep: String(parseInt(sfd) + 2), compare_ratings: process.env.COMPARE || "", style: "Practical",
-		my_rating: 1900, prep_moves: 12}, root);
+		my_rating: 1900, prep_moves: 12, deepen: process.env.DEEPEN || "Along likely lines",
+		stop_below: process.env.STOP || 10, reply_max: 2, max_plies: process.env.PLIES || 4}, root);
 	console.log("settings", JSON.stringify(settings));
 	const project = R.DeepCore.new_project(root, settings);
 	const t0 = Date.now();
@@ -31,11 +32,18 @@ const load = require("./load_renderer");
 	const file = path.join(outdir, R.DeepCore.default_filename(root));
 	R.DeepCore.save(project, file);
 	const again = R.DeepCore.load(file);
+	console.log("added lines", again.added.length);
+	// Reopen: the game plus the engine's lines, rebuilt from the file.
+	const rebuilt = R.DeepCore.build_tree(again);
+	const count = n => 1 + n.children.reduce((a, c) => a + count(c), 0);
+	console.log("tree nodes: run", count(root), "rebuilt", count(rebuilt));
 	const rep = R.DeepCore.report(again, root, settings);
 	console.log("counts", JSON.stringify(rep.counts), "missing", rep.missing, "analysed", rep.analysed);
+	console.log("root value", rep.root_value, "first", rep.root_first);
 	for (const [k, list] of Object.entries(rep.lists)) {
 		console.log(`\n== ${k} (${list.length})`);
-		for (const j of list) console.log(`${j.label}: ${j.text || j.trap_text || j.must_text || j.hard_text}` +
+		const field = {improve: "text", traps: "trap_text", must_know: "must_text", hard_me: "hard_text", opp_errors: "text", opp_hard: "hard_text", deepened: "deep_text"}[k];
+		for (const j of list) console.log(`${j.label}${j.added ? " [engine line]" : ""}: ${j[field]}` +
 			(j.compare && j.compare.length ? `  [compare ${JSON.stringify(j.compare)}]` : ""));
 	}
 	const pgn = R.DeepCore.export_pgn(again, root, settings);
