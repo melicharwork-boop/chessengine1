@@ -48,6 +48,11 @@ const DEEP_DEFAULTS = {
 	good_points: 10,
 	hard_share: 40,
 	top_n: 10,
+	ideas: "Look for new ideas",
+	idea_win: 4,
+	idea_points: 3,
+	idea_trap: 10,
+	idea_plies: 6,
 	deepen: "Along likely lines",
 	stop_below: 3,
 	reply_min: 10,
@@ -91,6 +96,16 @@ const DEEP_SETTINGS = [
 		help: "The likeliest replies first."},
 	{key: "max_plies", label: "Add at most (half-moves per line)", kind: "number", min: 1, max: 80, step: 1, group: "deepen",
 		help: "How far past the PGN a line may grow in one run. Running again continues deeper."},
+	{key: "ideas", label: "New ideas (prep files)", kind: "choice", choices: ["Look for new ideas", "Off"],
+		help: "For a prep file: look for sound moves your file does not have that are harder for the opponent to answer (more practical score, or a trap), check each against the opponent's likely replies, and list them by expected gain. Only used when the PGN is a prep file."},
+	{key: "idea_win", label: "Idea may cost at most (winning-chance points)", kind: "number", min: 0, max: 50, step: 1, group: "more", equiv: "win",
+		help: "How sound a new idea must be: at most this many points of winning chance below Stockfish's best (above the winning floor, any move staying above it). Looser than for flagging your moves, so speculative tries can show up."},
+	{key: "idea_points", label: "Idea gains at least (points)", kind: "number", min: 0, max: 50, step: 1, group: "more",
+		help: "A move counts as a new idea when it gives at least this many more points of practical score than your file's move (or Stockfish's best where your file has none)..."},
+	{key: "idea_trap", label: "...or raises the opponent's mistake chance by (points)", kind: "number", min: 0, max: 100, step: 1, group: "more",
+		help: "...or when the opponent goes wrong at least this many percentage points more often after it."},
+	{key: "idea_plies", label: "Check each idea for (half-moves)", kind: "number", min: 0, max: 20, step: 1, group: "more",
+		help: "After finding an idea, the engine follows the opponent's likely replies (above the reply limit) for this many half-moves, so an idea that only works against one reply shows as such. 0 = no check."},
 	{key: "flag_points", label: "Flag my move when a better one gains (points)", kind: "number", min: 1, max: 50, step: 1, group: "more",
 		help: "Practical score is your expected result in % against this opponent. A move is flagged when another sound move scores at least this many points more."},
 	{key: "flag_win", label: "...and costs at most (winning-chance points) by Stockfish", kind: "number", min: 0, max: 50, step: 1, group: "more", equiv: "win",
@@ -448,7 +463,30 @@ const DeepCore = {
 		let root = LoadPGNRecord(PreParsePGN(Buffer.from(project.source_pgn)));
 		this.restore_tags(root, project);
 		this.add_lines(root, project);
+		this.mark_adopted(root, project);
 		return root;
+	},
+
+	// Ideas you added to your prep (project.adopted, lists of moves from the start):
+	// they stay engine lines for the game's identity, but count as your file.
+	mark_adopted: function(root, project) {
+		for (let line of project.adopted || []) {
+			let node = root;
+			for (let m of line) {
+				node = node.children.find(c => c.move === m);
+				if (!node) break;
+				if (node.deep_added) node.deep_adopted = true;
+			}
+		}
+	},
+
+	adopt: function(project, root, node, layer, plies = 6) {
+		let line = [node].concat(this.likely_line(node, project, layer, plies));
+		let last = line[line.length - 1];
+		project.adopted = project.adopted || [];
+		project.adopted.push(last.history());
+		this.mark_adopted(root, project);
+		return line;
 	},
 
 	// Puts back the tags the PGN writer drops (WhiteElo, BlackElo, ...). Files made
@@ -521,7 +559,7 @@ const DeepCore = {
 		r.sf_fast = Math.round(num(r.sf_fast, b.sf_fast));
 		r.sf_deep = Math.round(num(r.sf_deep, b.sf_deep));
 		r.minutes = b.minutes;
-		for (let k of ["opp_rating", "my_rating", "prep_moves", "flag_points", "flag_win", "win_floor", "trap_points", "good_points", "hard_share", "top_n",
+		for (let k of ["opp_rating", "my_rating", "prep_moves", "flag_points", "flag_win", "win_floor", "trap_points", "good_points", "hard_share", "top_n", "idea_win", "idea_points", "idea_trap", "idea_plies",
 			"stop_below", "reply_min", "reply_max", "max_plies"]) {
 			r[k] = num(r[k], DEEP_DEFAULTS[k]);
 		}
@@ -676,6 +714,31 @@ const DeepCore = {
 			// 2. Deepen along the likely lines.
 			if (!run.stopped && (r.deepen !== "Off" || ctx.mode === "here" || ctx.mode === "level")) {
 				run.added = await this.deepen(ctx, eng, layer, out_of_time, progress, timeout);
+			}
+
+			// 2b. New ideas for a prep file: each idea's position and the opponent's
+			// likely replies to it, idea_plies half-moves deep.
+			if (!run.stopped && r.ideas !== "Off" && r.idea_plies > 0 && ctx.mode !== "here" && ctx.mode !== "level" && this.looks_like_prep(ctx.root)) {
+				let found = this.ideas(project, ctx.root, r, layer).slice(0, r.top_n);
+				run.ideas = found.length;
+				for (let i = 0; i < found.length; i++) {
+					if (out_of_time()) break;
+					let x = found[i];
+					progress("checking new ideas", i, found.length, {key: DeepKey(x.node.board)});
+					let existed = x.node.children.some(c => c.move === x.move);
+					let child = x.node.make_move(x.move);
+					if (!existed) {
+						child.deep_added = true;
+						project.added.push(child.history());
+					}
+					if (child.terminal_reason() === "" && !this.entry(project, DeepKey(child.board), layer)) {
+						let res = await eng.analyse(this.position_command(child), r.fast_nodes, timeout(r.fast_nodes));
+						this.store(project, child, layer, r.fast_nodes, r.sf_fast, res);
+						run.done++;
+					}
+					let sub = Object.assign({}, ctx, {from: child, mode: "here", settings: Object.assign({}, r, {max_plies: r.idea_plies})});
+					run.added = (run.added || 0) + await this.deepen(sub, eng, layer, out_of_time, progress, timeout);
+				}
 			}
 
 			// 3. Second look at the hot spots, deeper Stockfish.
@@ -921,6 +984,10 @@ const DeepCore = {
 				add(x.node.parent);
 			}
 			for (let x of prep.gaps) {
+				add(x.node);
+				if (x.child) add(x.child);
+			}
+			if (r.ideas !== "Off") for (let x of this.ideas(project, root, r, layer).slice(0, r.top_n)) {
 				add(x.node);
 				if (x.child) add(x.child);
 			}
@@ -1292,8 +1359,12 @@ const DeepCore = {
 		return {root, merged, skipped};
 	},
 
-	file_children: function(node) {
-		return node.children.filter(c => !c.deep_added);
+	file_children: function(node) {			// Your file's moves, and the ideas you added to your prep.
+		return node.children.filter(c => !c.deep_added || c.deep_adopted);
+	},
+
+	is_file: function(node) {
+		return !node.deep_added || !!node.deep_adopted;
 	},
 
 	// A prep file: several games merged, or a game with at least 3 lines.
@@ -1358,11 +1429,11 @@ const DeepCore = {
 			if (st && reach * 100 >= r.stop_below) {
 				if (st.turn === "me") {
 					// Inside your prep, a position your file answers is prepared: not a risk.
-					let covered = !node.deep_added && kids.length > 0 && in_prep(node.board);
+					let covered = this.is_file(node) && kids.length > 0 && in_prep(node.board);
 					if (!covered && st.wrong) wrong.push({node, reach, st, score: reach * (1 - st.good_chance)});
 				} else {
 					if (st.wrong) traps.push({node, reach, st, score: reach * st.err});
-					if (!node.deep_added && in_prep(node.board)) {
+					if (this.is_file(node) && in_prep(node.board)) {
 						for (let [m, d] of Object.entries(entry.moves)) {
 							if (typeof d.p !== "number" || d.p * 100 < r.reply_min) continue;
 							if (kids.some(c => c.move === m)) continue;
@@ -1434,6 +1505,114 @@ const DeepCore = {
 			all_traps: traps, settings: r};
 	},
 
+	// New ideas (workflow B): at your turns in the prep zone (inside your prep, or
+	// up to 2 of your moves past where a line leaves your file), sound moves your
+	// file does not have that give more practical score than its move (Stockfish's
+	// best where it has none), or a better trap. Ranked by expected gain: how often
+	// the position comes times the points gained (a trap's extra mistake chance
+	// counts a quarter). Where the idea was checked against the likely replies, its
+	// value is backed up from there and "holds" says whether the gain survived.
+	ideas: function(project, root, r, layer) {
+		layer = layer || this.layer_key(r, r.opp_rating_used);
+		let values = this.backup(project, root, r, layer);
+		let floor = r.win_floor > 0 ? r.win_floor : null;
+		let out = [];
+		// How often a position comes: here the opponent's moves count by Maia's
+		// chance on your file too (the review counts the file's moves as given).
+		let chance = (node, c, entry) => {
+			if (entry && entry.turn === "opp" && entry.moves[c.move] && typeof entry.moves[c.move].p === "number") return entry.moves[c.move].p;
+			return this.step_chance(node, c, entry, r);
+		};
+		let visit = (node, reach, past) => {
+			let entry = this.entry(project, DeepKey(node.board), layer);
+			let file = this.is_file(node);
+			let zone = file ? (r.prep_moves <= 0 || node.board.fullmove <= r.prep_moves + 2) : past < 2;
+			if (entry && entry.turn === "me" && zone && node.terminal_reason() === "" && reach > 0) {
+				let x = this.idea_at(node, entry, r, floor, values);
+				if (x) { x.reach = reach; x.score = reach * (Math.max(0, x.checked ? x.held : x.gain) + 0.25 * Math.max(0, x.trap_gain)); out.push(x); }	// Checked: what survived the replies.
+			}
+			for (let c of node.children) {
+				let np = this.is_file(c) && file ? 0 : past + (entry && entry.turn === "me" ? 1 : 0);
+				visit(c, reach * chance(node, c, entry), np);
+			}
+		};
+		visit(root, 1, 0);
+		out.sort((a, b) => b.score - a.score);
+		for (let x of out) x.text = this.text_idea(x, r);
+		return out;
+	},
+
+	idea_at: function(node, entry, r, floor, values) {
+		let list = Object.entries(entry.moves).map(([m, d]) => ({m, d, q: DeepQ(d)}));
+		let sfs = list.filter(x => typeof x.d.sf === "number");
+		if (!sfs.length) return null;
+		let sf_best = sfs.reduce((a, b) => (b.d.sf > a.d.sf ? b : a));
+		let file_kids = this.file_children(node);
+		let ref = file_kids.length ? file_kids[0].move : sf_best.m;
+		let rd = entry.moves[ref];
+		let q_ref = DeepQ(rd);
+		if (typeof q_ref !== "number") return null;
+		let above = floor !== null && sf_best.d.sf >= floor;
+		let have = new Set(file_kids.map(c => c.move));
+		let err_ref = rd && typeof rd.err === "number" ? rd.err : null;		// Unknown: no trap comparison.
+		let best = null;
+		for (let x of list) {
+			if (have.has(x.m) || x.m === ref || typeof x.q !== "number" || typeof x.d.sf !== "number") continue;
+			let sound = above ? x.d.sf >= floor : DeepWinLoss(sf_best.d.sf, x.d.sf) <= r.idea_win;
+			if (!sound) continue;
+			let gain = (x.q - q_ref) * 50;
+			let trap_gain = typeof x.d.err === "number" && err_ref !== null ? (x.d.err - err_ref) * 100 : 0;
+			if (gain < r.idea_points && (trap_gain < r.idea_trap || gain < 0)) continue;		// A trap must not cost practical score.
+			let sc = Math.max(0, gain) + 0.25 * Math.max(0, trap_gain);
+			if (!best || sc > best.sc) best = {m: x.m, d: x.d, gain, trap_gain, sc};
+		}
+		if (!best) return null;
+		let x = {node, move: best.m, d: best.d, ref, ref_d: rd, ref_in_file: file_kids.length > 0, gain: best.gain, trap_gain: best.trap_gain,
+			q: DeepQ(best.d), q_ref, err: best.d.err, err_ref, sf_best: sf_best.d.sf, cost: DeepWinLoss(sf_best.d.sf, best.d.sf),
+			label: DeepMoveLabel(node.board, DeepSan(node.board, best.m))};
+		// Checked: the idea's position has replies explored below it.
+		let child = node.children.find(c => c.move === best.m) || null;
+		x.child = child;
+		x.adopted = !!(child && child.deep_adopted);
+		if (child && child.children.length && values) {
+			let v = values.get(child);
+			let refc = node.children.find(c => c.move === ref);
+			let rv = refc ? values.get(refc) : null;
+			let vr = rv && typeof rv.v === "number" ? rv.v : q_ref;
+			if (v && typeof v.v === "number") {
+				x.checked = true;
+				x.held = (v.v - vr) * 50;
+				x.holds = x.held >= Math.min(r.idea_points, x.gain) / 2 || (x.gain < r.idea_points && x.held >= 0);
+				x.replies = child.children.length;
+				let below = 0, deep = 0;
+				let cnt = (n, d) => { for (let c of n.children) { below++; deep = Math.max(deep, d + 1); cnt(c, d + 1); } };
+				cnt(child, 0);
+				x.below = below;
+				x.depth = deep;
+			}
+		}
+		return x;
+	},
+
+	text_idea: function(x, r) {
+		let ref = DeepSan(x.node.board, x.ref);
+		let s = `Instead of ${ref}${x.ref_in_file ? " (your file)" : " (Stockfish's best; your file has no move here)"}: practical chances ${Math.round(DeepPoints(x.q))}% against ${Math.round(DeepPoints(x.q_ref))}%`;
+		s += x.gain >= 0 ? ` (+${Math.round(x.gain)} points)` : ` (${Math.round(x.gain)} points)`;
+		if (typeof x.err === "number" && x.err_ref !== null && x.trap_gain >= 1) s += `; the opponent goes wrong ${DeepPct(x.err)} of the time (${DeepPct(x.err_ref)} after ${ref})`;
+		s += ".";
+		let slip = this.slip(x.node.board.move(x.node.board.c960_castling_converter(x.move)), x.d);
+		if (slip) s += ` Likeliest slip: ${slip}.`;
+		s += x.cost < 0.5 ? ` It is Stockfish's best too (${DeepEval(x.d.sf)}).` : ` Stockfish: ${DeepEval(x.d.sf)}, ${Math.round(x.cost)} point${Math.round(x.cost) === 1 ? "" : "s"} of winning chance below its best.`;
+		if (x.checked) {
+			s += x.holds ? ` Checked against ${x.replies} likely repl${x.replies === 1 ? "y" : "ies"} (${x.depth} half-moves deep): it holds, ${x.held >= 0 ? "+" : ""}${Math.round(x.held)} points.`
+				: ` Checked against ${x.replies} likely repl${x.replies === 1 ? "y" : "ies"} (${x.depth} half-moves deep): it does not hold (${x.held >= 0 ? "+" : ""}${Math.round(x.held)} points), the opponent has a good answer.`;
+		} else {
+			s += " Not checked yet against the replies (run again to check it).";
+		}
+		s += ` The position comes in about ${x.reach >= 0.1 ? DeepPct(x.reach) : (x.reach * 100).toFixed(1) + "%"} of games (the opponent's moves by the model's chances).`;
+		return s;
+	},
+
 	// The prep summary with the extra opponent ratings side by side.
 	prep_report: function(project, root, r) {
 		let main = this.prep_summary(project, root, r);
@@ -1455,6 +1634,24 @@ const DeepCore = {
 			}
 		}
 		for (let x of main.traps) x.compare_text = this.text_compare_trap(x, r);
+		main.ideas = r.ideas === "Off" ? [] : this.ideas(project, root, r, main.layer).slice(0, r.top_n);
+		for (let rating of r.compare || []) {
+			let other = this.layer_key(r, rating);
+			for (let x of main.ideas) {
+				let e = this.entry(project, DeepKey(x.node.board), other);
+				let d = e ? e.moves[x.move] : null, rd = e ? e.moves[x.ref] : null;
+				x.compare = x.compare || [];
+				x.compare.push({rating, gain: d && rd && typeof DeepQ(d) === "number" && typeof DeepQ(rd) === "number" ? (DeepQ(d) - DeepQ(rd)) * 50 : null});
+			}
+		}
+		for (let x of main.ideas) {
+			if (!x.compare || !x.compare.length) continue;
+			let parts = [`${Math.round(r.opp_rating_used)}: ${x.gain >= 0 ? "+" : ""}${Math.round(x.gain)}`].concat(x.compare.map(c => `${c.rating}: ${c.gain === null ? "?" : (c.gain >= 0 ? "+" : "") + Math.round(c.gain)}`));
+			let enough = Math.max(1, Math.min(r.idea_points, x.gain / 2));
+			let works = [r.opp_rating_used].concat(x.compare.filter(c => c.gain !== null && c.gain >= enough).map(c => c.rating));
+			let fails = x.compare.filter(c => c.gain !== null && c.gain < enough).map(c => c.rating);
+			x.compare_text = `Points gained by opponent rating: ${parts.join(" · ")}.` + (fails.length ? ` Works at ${works.map(Math.round).join(", ")}, not at ${fails.join(", ")}.` : "");
+		}
 		let rep = this.report(project, root, r, main.layer);
 		main.must_know = rep.lists.must_know;
 		main.added = rep.added;
@@ -1722,6 +1919,23 @@ const DeepCore = {
 			for (let x of prep.wrong) at(x.node, "Prep risk: " + x.text);
 			for (let x of prep.traps) at(x.node, "Prep trap: " + x.text + (x.compare_text ? " " + x.compare_text : ""));
 			for (let x of prep.gaps) at(x.node, "Prep gap: " + x.text);
+			// New ideas: on the idea's own move where the tree has it, else beside your file's move.
+			for (let x of prep.ideas || []) {
+				let child = x.node.children.find(c => c.move === x.move);
+				let refc = x.node.children.find(c => c.move === x.ref);
+				let text = "New idea " + x.label + "!?" + (x.adopted ? " (in your prep)" : "") + ": " + x.text + (x.compare_text ? " " + x.compare_text : "");
+				if (child) {
+					let n = note(child);
+					if (!n.nag) n.nag = "!?";
+					n.comments.push(text);
+				} else if (refc) {
+					let n = note(refc);
+					n.comments.push(text);
+					n.variations.push(this.variation(x.move, x.d));
+				} else {
+					at(x.node, text);
+				}
+			}
 			let lines = prep.lines.map((l, i) => `${i + 1}) ${l.name}: must-know ${l.must}, you ${l.me_turns ? DeepPct(l.me_ok) : "-"}, ` +
 				`opponent ${l.opp_turns ? DeepPct(l.opp_ok) : "-"} without a mistake, chances ${typeof l.value === "number" ? Math.round(DeepPoints(l.value)) + "%" : "?"}.`);
 			summary.unshift(`Prep summary. Lines: ${lines.join(" ")}`);
@@ -2197,6 +2411,7 @@ let deep_view_props = {
 			html.push(`<td>${typeof l.value === "number" ? Math.round(DeepPoints(l.value)) + "%" : "?"}</td></tr>`);
 		}
 		html.push(`</table></div>`);
+		if (r.ideas !== "Off") html.push(this.ideas_html(prep));
 
 		let section = (title, caption, list, extra) => {
 			html.push(this.section_head(title, list.length, caption));
@@ -2229,8 +2444,73 @@ let deep_view_props = {
 			if (open) html.push(this.details_html(j.node.parent, j.node.move, j.sf_best || null));
 		}
 		html.push(`</div>`);
-		html.push(`<div class="hce_dim">N / P: next / previous item. New ideas for your file (moves that are harder to answer) come with the next step, prep improvement. Click a line or a position to go there on the board.</div>`);
+		html.push(`<div class="hce_dim">N / P: next / previous item. Click a line or a position to go there on the board.</div>`);
 		return html.join("");
+	},
+
+	// New ideas: cards for the best few, then the list with details and "Add to my prep".
+	ideas_html: function(prep) {
+		let r = prep.settings;
+		let list = prep.ideas || [];
+		let title = "New ideas";
+		let html = [this.section_head(title, list.length, `Sound moves your file does not have (at most ${r.idea_win} points of winning chance below Stockfish's best) that give at least ${r.idea_points} more points of practical score than your file's move, or make the opponent go wrong at least ${r.idea_trap} points more often. Where the opponent leaves your file, they are compared with Stockfish's best answer. Ranked by expected gain: how often the position comes (the opponent's moves by the model's chances) times the points gained (after the check, the points that survived it). Each idea is checked against the opponent's likely replies for ${r.idea_plies} half-moves.`)];
+		if (this.collapsed.has(title)) { html.push(`</div>`); return html.join(""); }
+		if (!list.length) {
+			html.push(`<div class="hce_dim">None found${prep.missing ? " yet (some positions are not analysed)" : ""}. Lower the idea thresholds under More settings to see smaller ideas.</div></div>`);
+			return html.join("");
+		}
+		// Cards for the top ideas.
+		let flip = r.side === "Black";
+		html.push(`<div class="deep_cards">`);
+		for (let x of list.slice(0, 6)) {
+			let kind = x.checked ? (x.holds ? "good" : "bad") : "chance";
+			let status = x.adopted ? "in your prep" : x.checked ? (x.holds ? "holds against the replies" : "does not hold") : "not checked yet";
+			html.push(`<div class="deep_card deep_card_${kind}" data-hce="deep_card" data-node="${x.node.id}" data-pos="1" data-id="${DeepEscape(title + "|" + x.node.id + "|" + x.move)}" data-sec="${title}" title="${DeepEscape(x.text)}">` +
+				this.mini_board(x.node.board, x.move, flip) +
+				`<div class="deep_card_kind">New idea · ${DeepEscape(status)}</div><div class="deep_card_move">${DeepEscape(x.label)}!?</div>` +
+				`<div class="deep_card_text">${x.gain >= 0 ? "+" : ""}${Math.round(x.gain)} points instead of ${DeepEscape(DeepSan(x.node.board, x.ref))}` +
+				`${x.trap_gain >= 1 ? `, opponent goes wrong ${DeepPct(x.err)}` : ""}</div>` +
+				`<div class="deep_card_info">comes in ${x.reach >= 0.1 ? DeepPct(x.reach) : (x.reach * 100).toFixed(1) + "%"} of games · Stockfish ${DeepEscape(DeepEval(x.d.sf))}</div></div>`);
+		}
+		html.push(`</div>`);
+		for (let x of list) {
+			let id = `${title}|${x.node.id}|${x.move}`;
+			let open = this.open_details.has(id);
+			html.push(`<div class="deep_item${open ? " deep_item_open" : ""}" data-hce="deep_item" data-pos="1" data-node="${x.node.id}" data-id="${DeepEscape(id)}">`);
+			html.push(`<span class="deep_toggle">${open ? "▾" : "▸"}</span> <span class="deep_move">${DeepEscape(x.label)}!?</span> ${x.adopted ? `<span class="deep_tag_good">in your prep</span> ` : ""}${this.note_badge(x.node, x.move)}`);
+			html.push(`<span class="deep_text">${DeepEscape(x.text)}</span>`);
+			if (x.compare_text) html.push(`<div class="deep_compare">${DeepEscape(x.compare_text)}</div>`);
+			html.push(`</div>`);
+			if (open) {
+				html.push(`<div class="deep_details_extra">` + (x.adopted ? `<span class="hce_dim">This idea and its likely replies are in your prep.</span>`
+					: `<span class="hce_button hce_button_primary" data-hce="deep_adopt" data-node="${x.node.id}" data-move="${DeepEscape(x.move)}" title="Adds the idea and the opponent's likely replies (${r.idea_plies} half-moves) to your prep: it counts as your file from now on, and goes into the exported PGN.">Add to my prep</span>`) + `</div>`);
+				html.push(this.details_html(x.node, x.ref_in_file ? x.ref : null, x.move));
+			}
+		}
+		html.push(`</div>`);
+		return html.join("");
+	},
+
+	adopt_idea: function(node_id, move) {
+		let node = this.find_node(node_id);
+		if (!node || !this.project) return;
+		let rep = this.report();
+		let child = node.children.find(c => c.move === move);
+		if (!child) {
+			if (node.board.illegal(move)) return;
+			child = node.make_move(move);
+			child.deep_added = true;
+			this.project.added = this.project.added || [];
+			this.project.added.push(child.history());
+		}
+		let r = this.settings || DeepCore.resolve_settings(this.project.settings || {}, hub.tree.root);
+		let line = DeepCore.adopt(this.project, hub.tree.root, child, rep ? rep.layer : DeepCore.layer_key(r, r.opp_rating_used), r.idea_plies);
+		try { if (this.project_path) DeepCore.save(this.project, this.project_path); } catch (err) {}
+		this.report_cache = null;
+		this.message = `Added to your prep: ${DeepCore.line_text(line)}. It now counts as your file; export the annotated PGN to take it with you.`;
+		this.redraw_tree();
+		if (hub.tree.set_node(child)) hub.position_changed(false, true);
+		this.draw(true);
 	},
 
 	report_html: function() {
@@ -2851,13 +3131,14 @@ let deep_view_props = {
 			if (this.tree_toggled.has(id)) this.tree_toggled.delete(id); else this.tree_toggled.add(id);
 			this.draw(true);
 		}
+		else if (action === "deep_adopt") this.adopt_idea(parseInt(target.dataset.node, 10), target.dataset.move);
 		else if (action === "deep_card") {
 			// Open the moment's item in its section, go there, and scroll to it.
 			let id = target.dataset.id;
 			this.collapsed.delete(target.dataset.sec);
 			this.open_details.add(id);
 			this.current_item = id;
-			this.goto_node(parseInt(target.dataset.node, 10));
+			this.goto_node(parseInt(target.dataset.node, 10), target.dataset.pos === "1");
 			this.draw(true);
 			let el = Array.from(this.panel().querySelectorAll(".deep_item")).find(x => x.dataset.id === id);
 			if (el) el.scrollIntoView({block: "start"});
