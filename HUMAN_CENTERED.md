@@ -16,6 +16,10 @@ Before each search, Stockfish (at `OpponentStockfishPath`) scores every root mov
 
 Stockfish's best move is always kept. The engine reports the result as an `info string`, for example `Soundness floor: Stockfish best 45 cp; kept 9 of 31 moves; dropped d4e5(-210) ...`.
 
+**WinningFloor** (centipawns, default 300 = +3.00, 0 = off): when Stockfish's best move scores at least this much, every move that stays at or above it counts as sound, whatever it loses against the best (+6 against +5 hardly matters), and moves below it are left out. While the floor is active, the search counts on the moves you would likely play yourself with weight **WinningFloorEase** (default 0.8; it replaces PlayerEase where higher), so it prefers the move that keeps you above the floor most easily over a sharp line only perfect play holds. The info string then reads `Winning floor 300 cp: Stockfish best ...`, and the HCE pick line carries `floor`, `floor_on` and `floor_ease`. The floor is not used when the opponent is to move at the root or when you are worse.
+
+Stockfish's mate scores keep their distance: mate in N is reported as 10000 - N, being mated in N as -(10000 - N), so the GUI can show "mate in 4" and the review can list missed mates.
+
 Further options:
 - **SoundnessDepth** (default 14) and **SoundnessTimeMs** (default 2000): how deep and how long Stockfish scores the moves. The time counts against the search's own time.
 
@@ -174,10 +178,19 @@ Design: [Deep analysis mode: design](https://claude.ai/artifact/GEJRmBoephpib6VN
 
 - Graph: y-axis 0-100% practical chances with "you better" / "opponent better", move numbers, a readout of the move under the mouse (practical %, Stockfish cp, who is better), click to go there. Red dots = your mistakes, amber = missed chances, green = opponent's mistakes.
 - Difficulty strip under the graph: one cell per move in your row or the opponent's, green / amber / red by the chance of finding a good move, framed when the move lost value.
-- Overview numbers: positions analysed, engine lines added, deepest line, branching, nodes, time. Search tree map (fold-out): one row per half-move, each position a block as wide as the analysis below it, coloured by your practical chances.
+- Overview numbers: positions analysed, engine lines added, deepest line, branching, nodes, time.
+- Move tree (fold-out, replaced the search tree map, which was hard to read): an opening-explorer style table. The game runs down the left edge, one row per stretch of moves up to the next point where other moves were analysed; "+N" opens those alternatives, indented, each with its own line. Columns: how likely the first move was, your practical chances and Stockfish's score (with winning chance) after the row, and the nodes and Stockfish depth of that position.
+- Key moments: small boards (from your side, the move's squares marked) of up to 8 decisive positions: your mistakes and blunders, missed mates, the opponent's mistakes, a trap you could have set, a missed chance, a must-know move. Each card has the lesson's first sentence and how deeply the position was explored; click it to open that item in the report.
 - "Your mistakes" section (lost more than the good-move limit; twice that = blunder), also ?/?? in the export.
 - Click an item: details box with every move (good ones marked, chance to play it, practical %, Stockfish, nodes), the search depth and a reliability label, buttons "Show the better line" (adds the engine's likely continuation as a variation), "Show what was played", "Search deeper here" (4x nodes, deeper Stockfish, then deepen below), plus a Reviewed mark and a note saved in the .hca.
 - Collapsible sections, N / P to step through items, run history, and a Recent analyses list in the dialog.
+
+### Winning floor and winning chance (Melda's answers, 2026-12-07)
+
+- Stockfish losses in the review are measured in winning-chance points (Lichess's conversion: +3.00 is about 75%), not centipawns: "costs at most N points of winning chance" (default 5) replaces the old centipawn limit. The dialog shows the centipawn equivalent near equality and from +3.00.
+- Winning floor (dialog, default +3.00, shown with its winning chance; 0 = off). When Stockfish's best is at or above it: every move staying above it is good (no missed chances listed there), dropping below it is a mistake, allowing a forced mate is a blunder. A missed mate in 10 or less is always listed: as a missed chance when the move played stays above the floor, else as a mistake. No floor when you are worse.
+- Deepening above the floor follows your easiest safe move: of the moves Stockfish keeps above the floor, the one you are most likely to play (a mate in 10 or less is played instead). The run also sends WinningFloor to the engine.
+- The engine settings page has WinningFloor and WinningFloorEase, with the winning-chance equivalent; the panel's status line says when the winning floor is active.
 
 ## Building
 

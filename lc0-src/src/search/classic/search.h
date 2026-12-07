@@ -283,7 +283,19 @@ class Search {
   // are left out of the search through root_move_filter_. Stockfish's best
   // move is always kept. Runs only with an opponent model, a Stockfish path,
   // and no searchmoves or tablebase filter.
+  // With WinningFloor: when Stockfish's best is at or above the floor, every
+  // move at or above it is kept (the loss limit does not apply), and
+  // winning_floor_ease_ is set so that the search counts on your likely moves
+  // (see SearchWorker::EaseAt).
   void ApplySoundnessFloor();
+  // WinningFloorEase while the winning floor is active this search, else 0.
+  float winning_floor_ease_ = 0.0f;
+  // Stockfish's best score at the root while the winning floor is active.
+  std::optional<int> winning_floor_best_;
+  // PlayerEase anywhere in this search, the winning floor's ease included.
+  float EaseAny() const {
+    return std::max(params_.GetPlayerEaseAny(), winning_floor_ease_);
+  }
   // Human-centered engine: ExplainMoves. Stockfish's scores of the root moves
   // from ApplySoundnessFloor, in centipawns for the side to move; empty when
   // Stockfish did not score them.
@@ -589,9 +601,10 @@ class SearchWorker {
   float EaseAt(int depth) const {
     const int prep = params_.GetPrepMoves();
     if (prep > 0 && search_->root_game_ply_ + depth - 1 < 2 * prep) {
-      return params_.GetPrepPlayerEase();
+      return std::max(params_.GetPrepPlayerEase(),
+                      search_->winning_floor_ease_);
     }
-    return params_.GetPlayerEase();
+    return std::max(params_.GetPlayerEase(), search_->winning_floor_ease_);
   }
   // Opponent modeling: whether a node of this depth is within OpponentHorizon,
   // where values are recomputed with OpponentBestLean and OpponentCaution.

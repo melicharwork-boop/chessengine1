@@ -53,7 +53,7 @@ const load = require("./load_renderer");
 	console.log("root value", rep.root_value, "first", rep.root_first);
 	for (const [k, list] of Object.entries(rep.lists)) {
 		console.log(`\n== ${k} (${list.length})`);
-		const field = {improve: "text", traps: "trap_text", must_know: "must_text", hard_me: "hard_text", opp_errors: "text", opp_hard: "hard_text", deepened: "deep_text"}[k];
+		const field = {my_errors: "err_text", improve: "text", traps: "trap_text", must_know: "must_text", hard_me: "hard_text", opp_errors: "text", opp_hard: "hard_text", deepened: "deep_text"}[k];
 		for (const j of list) console.log(`${j.label}${j.added ? " [engine line]" : ""}: ${j[field]}` +
 			(j.compare && j.compare.length ? `  [compare ${JSON.stringify(j.compare)}]` : ""));
 	}
