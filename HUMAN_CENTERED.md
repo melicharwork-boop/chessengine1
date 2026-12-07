@@ -170,6 +170,15 @@ Design: [Deep analysis mode: design](https://claude.ai/artifact/GEJRmBoephpib6VN
 - Rating comparisons now analyse each position with the same nodes and Stockfish depth as the main layer (so differences come from the rating), and for a prep file every position of the file.
 - Export writes the line summary in the PGN header comment and the risks, traps and gaps as comments in place.
 
+### Game review improvements (Melda's testing, 2026-12-07)
+
+- Graph: y-axis 0-100% practical chances with "you better" / "opponent better", move numbers, a readout of the move under the mouse (practical %, Stockfish cp, who is better), click to go there. Red dots = your mistakes, amber = missed chances, green = opponent's mistakes.
+- Difficulty strip under the graph: one cell per move in your row or the opponent's, green / amber / red by the chance of finding a good move, framed when the move lost value.
+- Overview numbers: positions analysed, engine lines added, deepest line, branching, nodes, time. Search tree map (fold-out): one row per half-move, each position a block as wide as the analysis below it, coloured by your practical chances.
+- "Your mistakes" section (lost more than the good-move limit; twice that = blunder), also ?/?? in the export.
+- Click an item: details box with every move (good ones marked, chance to play it, practical %, Stockfish, nodes), the search depth and a reliability label, buttons "Show the better line" (adds the engine's likely continuation as a variation), "Show what was played", "Search deeper here" (4x nodes, deeper Stockfish, then deepen below), plus a Reviewed mark and a note saved in the .hca.
+- Collapsible sections, N / P to step through items, run history, and a Recent analyses list in the dialog.
+
 ## Building
 
 See [README.md](README.md). Upstream Lc0's meson `subprojects/` folder was missing from the fork and has been restored from Lc0 v0.32.1, so a fresh clone builds.

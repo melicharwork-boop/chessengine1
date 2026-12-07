@@ -29,6 +29,7 @@ exports.defaults = {
 	"hce_follow_flip": false,		// Human Chess GUI: the player is the side at the bottom of the board
 	"hce_autostart": true,		// Human Chess GUI: start analysing when the GUI opens
 	"deep_settings": null,		// Human Chess GUI: the last deep analysis dialog values (86_deep.js)
+	"deep_speed": null,			// Human Chess GUI: measured speed for the deep analysis time estimate
 
 	"args_unused": null,
 	"options_unused": null,
