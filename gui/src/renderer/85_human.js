@@ -174,6 +174,10 @@ function HcePawns(cp) {
 	return cp > 0 ? "+" + s : s;
 }
 
+function HcePrefix(d) {			// The moves before a row's look-ahead line: on the opponent's turn, their move and your answer.
+	return d.turn === "opp" && d.ans ? [d.m, d.ans] : [d.m];
+}
+
 function HceSameValue(a, b) {	// "2.000000" and "2" are the same setting.
 	if (a === b) return true;
 	let x = Number(a), y = Number(b);
@@ -536,6 +540,10 @@ let human_view_props = {
 		let board = node.board;
 		let any = Object.values(hce.moves)[0];
 		let lim = any && any.lim ? any.lim : {good: 10, loose: 20, hard: 40};
+		let horizon = 0;
+		for (let r of Object.values(hce.moves)) {
+			if (r.deep) horizon = r.deep.x;
+		}
 
 		html.push(`<div class="hce_status">Style <b>${HceEscape(pick.style)}</b> · ${pick.nodes} nodes</div>`);
 		html.push(this.progress_line(node));
@@ -545,8 +553,6 @@ let human_view_props = {
 		if (!this.show_all) {
 			rows = rows.filter((r, i) => i < 3 || r.n > 0 || (r.p || 0) >= 0.01 || r.m === pick.sf);
 		}
-		let total_n = 0;
-		for (let r of Object.values(hce.moves)) total_n += r.n;
 
 		let likely = hce.moves[pick.likely];
 		html.push(`<div class="hce_pick">`);
@@ -564,13 +570,15 @@ let human_view_props = {
 		html.push(HceCaption(`Click a row to see the position after it on the board (double-click plays it). Hover a column name for what it means.`));
 		html.push(`<table class="hce_table"><thead><tr>`);
 		html.push(`<th title="The opponent's move. SF = their best move by Stockfish.">Move</th>`);
-		html.push(`<th title="How likely a human of the OPPONENT's rating plays this move here, according to Maia.">They play it<span class="hce_q">?</span></th>`);
-		html.push(`<th title="How many points of winning chances the move gives away compared with their best move (search, or Stockfish where the search did not look). Red = more than ${lim.good} points: a mistake.">Gives away<span class="hce_q">?</span></th>`);
+		html.push(`<th title="How likely a human of the OPPONENT's rating plays this move here, according to Maia.">They play<span class="hce_q">?</span></th>`);
+		html.push(`<th title="How many points of winning chances the move gives away compared with their best move (search, or Stockfish where the search did not look). Red = more than ${lim.good} points: a mistake.">Gives<span class="hce_q">?</span></th>`);
 		html.push(`<th title="Stockfish's evaluation after the move, from YOUR side, in pawns.">SF<span class="hce_q">?</span></th>`);
 		html.push(`<th title="Your expected score after the move, against the modelled opponent: 50% = even.">Your score<span class="hce_q">?</span></th>`);
-		html.push(`<th title="The answer the engine likes most for you after this move.">Your answer<span class="hce_q">?</span></th>`);
+		html.push(`<th title="The answer the engine likes most for you after this move.">Answer<span class="hce_q">?</span></th>`);
 		html.push(`<th title="After the move: how likely you are to find a good answer (Maia at your rating). HIGH = easy to play for you.">Ease<span class="hce_q">?</span></th>`);
-		html.push(`<th title="How much of its thinking the engine spent on this move. It follows the likely moves, so this tracks the probability.">Search<span class="hce_q">?</span></th>`);
+		html.push(`<th title="After the move and your answer, looking ${horizon || "several"} more opponent moves ahead: how often the opponent gets through without a single mistake. LOW is good for you: they will probably go wrong.">Survives<span class="hce_q">?</span></th>`);
+		html.push(`<th title="On the most likely line after your answer: how many of the opponent's next moves are hard decisions (good moves together less than ${lim.hard}% likely).">Hard<span class="hce_q">?</span></th>`);
+
 		html.push(`</tr></thead><tbody>`);
 		for (let r of rows) {
 			let classes = ["hce_row"];
@@ -590,11 +598,23 @@ let human_view_props = {
 			html.push(`<td>${HceScoreCell(r.q)}</td>`);
 			html.push(`<td>${HceEscape(ans)}</td>`);
 			html.push(`<td>${HceBar(r.ease, "hce_bar_ease")}</td>`);
-			html.push(`<td>${total_n > 0 ? HcePct(r.n / total_n) + "%" : ""}</td>`);
+			html.push(`<td>${HceBar(r.deep ? r.deep.surv : null, "hce_bar_surv")}</td>`);
+			html.push(`<td>${r.deep ? `${r.deep.hard}/${r.deep.seen}` : ""}</td>`);
 			html.push(`</tr>`);
 		}
 		html.push(`</tbody></table>`);
 		html.push(`<div class="hce_tablefoot"><span class="hce_link" data-hce="showall">${this.show_all ? "Show fewer moves" : "Show all moves"}</span></div>`);
+
+		// The look-ahead for the hovered, selected or likeliest move.
+
+		let detail = hce.moves[this.hover_move || this.selected_move || pick.likely];
+		if (detail && detail.deep) {
+			let after = this.after(board, [detail.m]);
+			let ans = detail.ans && after ? this.san(after, detail.ans) : "?";
+			html.push(`<div class="hce_detail"><div class="hce_detail_title">If they play ${HceEscape(this.san(board, detail.m))} and you answer ${HceEscape(ans)}</div>`);
+			html.push(this.deep_html(node, detail, lim));
+			html.push(`</div>`);
+		}
 		if (node.table.hce_note) {
 			html.push(`<div class="hce_note">${HceEscape(node.table.hce_note)}</div>`);
 		}
@@ -915,7 +935,7 @@ let human_view_props = {
 			`Your expected score if the opponent avoids every mistake for ${x} moves, choosing among the good replies as a human would.`);
 		let opp_hard = (deep.main || []).filter(s => s.g < lim.hard / 100).length;
 		let my_hard = (deep.mine || []).filter(g => g < lim.hard / 100).length;
-		row(`Hard decisions on the likely line`, `opponent ${opp_hard} of ${(deep.main || []).length}, you ${my_hard} of ${(deep.mine || []).length}`,
+		row(`Hard decisions on the likely line`, `opponent ${opp_hard} of ${(deep.main || []).length}` + ((deep.mine || []).length ? `, you ${my_hard} of ${deep.mine.length}` : ""),
 			`How many turns on the most likely line are hard: the good moves together are less than ${lim.hard}% likely for a player of that rating. You want many for the opponent and few for you.`);
 		html.push(`</div>`);
 
@@ -924,7 +944,7 @@ let human_view_props = {
 		if (Array.isArray(deep.main) && deep.main.length > 0) {
 			html.push(`<div class="hce_detail_sub">The most likely line ${HceHelp("Each row is one turn: the opponent's most likely move (and how likely it is), how likely they are to find any good move there, then your best answer and how likely you are to find a good move.")}</div>`);
 			html.push(`<table class="hce_replies hce_mainline"><tr class="hce_dim"><td></td><td>Opponent plays</td><td>Good moves likely</td><td>You answer</td><td>Good moves likely</td></tr>`);
-			let b = this.after(board, [d.m]);
+			let b = this.after(board, HcePrefix(d));
 			for (let i = 0; i < deep.main.length; i++) {
 				let st = deep.main[i];
 				if (!b) break;
@@ -956,7 +976,7 @@ let human_view_props = {
 
 		if (deep.trap) {
 			let t = deep.trap;
-			let moves = [d.m].concat(t.line.map(s => s.m));
+			let moves = HcePrefix(d).concat(t.line.map(s => s.m));
 			let sans = this.line_san(board, moves);
 			let end = this.after(board, moves);
 			html.push(`<div class="hce_detail_sub hce_section">Trap line ${HceHelp("Of all the spots in the next moves, this is where the opponent is most likely to go wrong, counting both the chance of getting there (by playing good moves) and the chance of a mistake once there.")}</div>`);
@@ -1068,7 +1088,7 @@ let human_view_props = {
 		let node = hub.tree.node;
 		let d = node.table.hce ? node.table.hce.moves[move] : null;
 		if (!d || !d.deep || !d.deep.trap) return;
-		let moves = [d.m].concat(d.deep.trap.line.map(s => s.m));
+		let moves = HcePrefix(d).concat(d.deep.trap.line.map(s => s.m));
 		this.selected_move = null;
 		this.hover_move = null;
 		for (let m of moves) {

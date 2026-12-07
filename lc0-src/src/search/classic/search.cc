@@ -925,8 +925,31 @@ void Search::SendOpponentTurnLines() {
     std::optional<Move> answer;
     float answer_share = 0.0f;
     std::optional<float> ease;
+    // After your answer, several opponent moves ahead (ExplainHorizon), as
+    // for your own moves: survival, perfect and good play, the likely line
+    // with its hard decisions, and the trap line.
+    bool deep = false;
+    int turns_seen = 0, hard = 0;
+    double survival = 0.0, survival_loose = 0.0;
+    std::optional<float> perfect, good_play;
+    struct Step {
+      Move opponent;
+      float p = 0.0f, good = 0.0f;
+      std::optional<Move> mine;
+    };
+    std::vector<Step> main_line;
+    TrapFound trap;
   };
   std::vector<Row> rows;
+  // The opponent is to move at odd depths here, so the draw scores swap.
+  const DeepParams dp{
+      params_.GetExplainHorizon(),
+      params_.GetExplainGoodLoss() / 50.0f,
+      params_.GetExplainLooseLoss() / 50.0f,
+      params_.GetExplainHardShare() / 100.0f,
+      draw_root,
+      draw_odd,
+  };
   // The opponent's best by the search, among replies with some visits.
   const uint32_t min_n = std::max<uint32_t>(2, root_node_->GetN() / 100);
   float best = -2.0f;
@@ -973,6 +996,52 @@ void Search::SendOpponentTurnLines() {
       }
     }
     rows.push_back(row);
+  }
+  // The deep stats for the likeliest moves.
+  {
+    std::vector<size_t> order(rows.size());
+    for (size_t i = 0; i < rows.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(),
+                     [&](size_t a, size_t b) { return rows[a].p > rows[b].p; });
+    size_t done = 0;
+    for (size_t i : order) {
+      if (done >= kEaseMoves) break;
+      Row& row = rows[i];
+      if (!row.ours) continue;
+      const Node* child = MostVisited(row.ours).node();
+      if (!child || !ReadOppTurn(child, dp)) continue;
+      ++done;
+      row.deep = true;
+      row.survival = Survival(child, dp.horizon, dp.good_q, dp);
+      row.survival_loose = Survival(child, dp.horizon, dp.loose_q, dp);
+      row.perfect = PerfectPlay(child, dp.horizon, dp);
+      row.good_play = GoodPlay(child, dp.horizon, dp);
+      const Node* node = child;
+      for (int t = 0; t < dp.horizon; ++t) {
+        const auto turn = ReadOppTurn(node, dp);
+        if (!turn || turn->coverage <= 0.0f) break;
+        EdgeAndNode likely;
+        for (const auto& e : node->Edges()) {
+          if (!likely || e.GetP() > likely.GetP()) likely = e;
+        }
+        Row::Step step;
+        step.opponent = likely.GetMove();
+        step.p = likely.GetP();
+        step.good = turn->GoodShare(dp.good_q);
+        if (step.good < dp.hard_share) ++row.hard;
+        ++row.turns_seen;
+        const Node* ours = likely.GetN() > 0 ? OurTurnAfter(likely) : nullptr;
+        if (ours) {
+          const EdgeAndNode mine = MostVisited(ours);
+          step.mine = mine.GetMove();
+          node = mine.node();
+        }
+        row.main_line.push_back(step);
+        if (!ours) break;
+      }
+      std::vector<TrapStep> line;
+      FindTrap(child, dp.horizon, 1.0, &line, dp, &row.trap);
+    }
   }
   // Where the loss by the search is unknown, Stockfish's says it.
   int sf_best = -100000;
@@ -1065,6 +1134,53 @@ void Search::SendOpponentTurnLines() {
     JsonNumber(&oss, "ans_n", row.answer ? std::optional<double>(row.answer_share)
                                          : std::nullopt, 3);
     JsonNumber(&oss, "ease", row.ease, 4);
+    if (row.deep) {
+      // From your answer on: the opponent's moves, then yours.
+      oss << ",\"deep\":{\"x\":" << dp.horizon << ",\"seen\":" << row.turns_seen
+          << ",\"hard\":" << row.hard;
+      JsonNumber(&oss, "surv", row.survival, 4);
+      JsonNumber(&oss, "survY", row.survival_loose, 4);
+      JsonNumber(&oss, "perf", row.perfect, 4);
+      JsonNumber(&oss, "goodq", row.good_play, 4);
+      oss << ",\"main\":[";
+      for (size_t i = 0; i < row.main_line.size(); ++i) {
+        const auto& step = row.main_line[i];
+        oss << (i ? "," : "") << "{\"m\":"
+            << JsonString(name(step.opponent, black_to_move));
+        JsonNumber(&oss, "p", step.p, 4);
+        JsonNumber(&oss, "g", step.good, 4);
+        oss << ",\"me\":"
+            << (step.mine ? JsonString(name(*step.mine, !black_to_move))
+                          : "null")
+            << "}";
+      }
+      oss << "],\"mine\":[]";
+      const TrapFound& trap = row.trap;
+      if (trap.chance > 0.0) {
+        oss << ",\"trap\":{\"line\":[";
+        for (size_t i = 0; i < trap.line.size(); ++i) {
+          const auto& step = trap.line[i];
+          oss << (i ? "," : "") << "{\"m\":"
+              << JsonString(name(step.move, step.opponent ? black_to_move
+                                                          : !black_to_move));
+          if (step.opponent) JsonNumber(&oss, "p", step.p, 4);
+          oss << "}";
+        }
+        oss << "]";
+        JsonNumber(&oss, "chance", trap.chance, 4);
+        JsonNumber(&oss, "reach", trap.reach, 4);
+        JsonNumber(&oss, "err", trap.error, 4);
+        if (trap.has_mistake) {
+          oss << ",\"mis\":{\"m\":"
+              << JsonString(name(trap.mistake, black_to_move));
+          JsonNumber(&oss, "p", trap.mistake_p, 4);
+          JsonNumber(&oss, "loss", trap.mistake_loss, 4);
+          oss << "}";
+        }
+        oss << "}";
+      }
+      oss << "}";
+    }
     oss << ",\"lim\":{\"good\":" << params_.GetExplainGoodLoss()
         << ",\"loose\":" << params_.GetExplainLooseLoss()
         << ",\"hard\":" << params_.GetExplainHardShare() << "}}";
